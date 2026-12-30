@@ -5,7 +5,7 @@ import {
 } from "@cafecode/contracts";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, ZapIcon } from "lucide-react";
 import { uiText } from "@cafecode/shared/i18n";
 import { useUiLocale } from "~/i18n";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
@@ -31,6 +31,8 @@ import {
 } from "./providerIconUtils";
 import { setModelPickerOpen } from "../../modelPickerOpenState";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import type { CelestialPickerState } from "./celestialPicker.logic";
+import { CelestialPicker, CelestialTriggerIcon } from "./CelestialPicker";
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /**
@@ -38,6 +40,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    * icon, label and the default-highlighted combobox row.
    */
   activeInstanceId: ProviderInstanceId;
+  celestial?: CelestialPickerState | null;
   quotaEnvironment?: PickerQuotaEnvironment | undefined;
   model: string;
   lockedProvider: ProviderDriverKind | null;
@@ -60,6 +63,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   const uiLocale = useUiLocale();
   const useBottomDrawer = useHasOnScreenKeyboard();
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
+  // Explicit /model and keyboard requests still open the searchable list.
+  // Only the opt-in composer trigger starts in the illustrated view.
+  const [skyInstance, setSkyInstance] = useState<ProviderInstanceId | null>(null);
   const [pendingRefreshes, setPendingRefreshes] = useState(0);
   const requestedInstances = useRef(new Set<ProviderInstanceId>());
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
@@ -94,6 +100,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     (entry) => activeEntry !== null && entry.driverKind === activeEntry.driverKind,
   ).length;
   const showInstanceBadge = Boolean(activeEntry?.accentColor) || duplicateDriverCount > 1;
+  const celestial = props.celestial;
+  const showSky = celestial && skyInstance === activeInstanceId;
+  const effortLabel =
+    celestial?.value === "persistent"
+      ? celestial.persistent?.label
+      : celestial?.levels.find((level) => level.id === celestial.value)?.label;
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);
@@ -135,6 +147,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     wasMenuOpenRef.current = isMenuOpen;
     if (!wasOpen && isMenuOpen) refreshOnce(activeInstanceId);
     if (wasOpen && !isMenuOpen) {
+      setSkyInstance(null);
       requestedInstances.current = new Set();
       setPendingRefreshes(0);
     }
@@ -162,10 +175,24 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       size="sm"
       variant={props.triggerVariant ?? "ghost"}
       data-chat-provider-model-picker="true"
+      aria-label={
+        celestial
+          ? uiText(
+              "Celestial mode · {model} · {effort}",
+              {
+                model: triggerLabel,
+                effort: effortLabel ?? uiText("Native default", undefined, undefined, uiLocale),
+              },
+              undefined,
+              uiLocale,
+            )
+          : undefined
+      }
       className={cn(
         "min-w-0 justify-start overflow-hidden whitespace-nowrap px-2 text-muted-foreground hover:text-foreground [&_svg]:mx-0",
         props.compact ? "max-w-64 shrink" : "max-w-48 shrink sm:max-w-56 sm:px-3",
         activeEntry && "@max-[22rem]/composer:shrink-0 @max-[22rem]/composer:px-1",
+        celestial && "rounded-full bg-secondary text-secondary-foreground",
         props.triggerClassName,
       )}
       disabled={props.disabled}
@@ -187,6 +214,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
             iconClassName={cn("size-4", props.activeProviderIconClassName)}
             badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 text-[7px]"
           />
+        ) : null}
+        {celestial?.fast?.enabled ? (
+          <ZapIcon aria-hidden="true" className="size-3.5 shrink-0 fill-current text-primary" />
         ) : null}
         <Tooltip>
           <TooltipTrigger
@@ -219,42 +249,57 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           </TooltipTrigger>
           <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
         </Tooltip>
-        <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+        {celestial ? (
+          <CelestialTriggerIcon state={celestial} />
+        ) : (
+          <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+        )}
       </span>
     </Button>
   );
 
-  const pickerContent = (layout: "popover" | "sheet") => (
-    <ModelPickerContent
-      activeInstanceId={activeInstanceId}
-      quotaEnvironment={isMenuOpen ? props.quotaEnvironment : undefined}
-      model={props.model}
-      lockedProvider={props.lockedProvider}
-      lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
-      instanceEntries={props.instanceEntries}
-      {...(props.keybindings ? { keybindings: props.keybindings } : {})}
-      modelOptionsByInstance={props.modelOptionsByInstance}
-      refreshing={pendingRefreshes > 0}
-      onBrowseInstance={refreshBrowsedCodex}
-      layout={layout}
-      onRequestClose={() => setIsMenuOpen(false)}
-      onInstanceModelChange={handleInstanceModelChange}
-    />
-  );
+  const onTriggerChange = (open: boolean) => {
+    if (props.disabled) {
+      setIsMenuOpen(false);
+      return;
+    }
+    if (open) setSkyInstance(celestial ? activeInstanceId : null);
+    setIsMenuOpen(open);
+  };
+
+  const pickerContent = (layout: "popover" | "sheet") =>
+    showSky ? (
+      <CelestialPicker
+        state={celestial}
+        active={isMenuOpen}
+        onAllModels={() => setSkyInstance(null)}
+        onModelChange={(model) => {
+          // Stay open for the orbit transition. Reuse the ordinary selection
+          // path and never change accounts through a neighbor.
+          if (!props.disabled && isMenuOpen) props.onInstanceModelChange(activeInstanceId, model);
+        }}
+      />
+    ) : (
+      <ModelPickerContent
+        activeInstanceId={activeInstanceId}
+        quotaEnvironment={isMenuOpen ? props.quotaEnvironment : undefined}
+        model={props.model}
+        lockedProvider={props.lockedProvider}
+        lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
+        instanceEntries={props.instanceEntries}
+        {...(props.keybindings ? { keybindings: props.keybindings } : {})}
+        modelOptionsByInstance={props.modelOptionsByInstance}
+        refreshing={pendingRefreshes > 0}
+        onBrowseInstance={refreshBrowsedCodex}
+        layout={layout}
+        onRequestClose={() => setIsMenuOpen(false)}
+        onInstanceModelChange={handleInstanceModelChange}
+      />
+    );
 
   if (useBottomDrawer) {
     return (
-      <Drawer
-        side="bottom"
-        open={isMenuOpen}
-        onOpenChange={(open) => {
-          if (props.disabled) {
-            setIsMenuOpen(false);
-            return;
-          }
-          setIsMenuOpen(open);
-        }}
-      >
+      <Drawer side="bottom" open={isMenuOpen} onOpenChange={onTriggerChange}>
         <DrawerTrigger render={triggerButton} />
         <DrawerPopup side="bottom" showCloseButton={false} className="max-h-[85dvh] p-0 pb-safe">
           <DrawerHeader className="sr-only">
@@ -270,18 +315,10 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   }
 
   return (
-    <Popover
-      open={isMenuOpen}
-      onOpenChange={(open) => {
-        if (props.disabled) {
-          setIsMenuOpen(false);
-          return;
-        }
-        setIsMenuOpen(open);
-      }}
-    >
+    <Popover open={isMenuOpen} onOpenChange={onTriggerChange}>
       <PopoverTrigger render={triggerButton} />
       <PopoverPopup
+        side={showSky ? "top" : "bottom"}
         align="start"
         className="border-0 bg-transparent p-0 shadow-none before:hidden [--viewport-inline-padding:0] *:data-[slot=popover-viewport]:p-0"
       >

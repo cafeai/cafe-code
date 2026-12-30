@@ -355,6 +355,20 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
   {
+    id: "appearance.celestialMode",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Celestial mode", undefined, undefined, locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText(
+        "Codex, model picker, reasoning effort, slider, planets, galaxy",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
     id: "appearance.animateWhileUnfocused",
     path: "/settings/appearance",
     kind: "setting",

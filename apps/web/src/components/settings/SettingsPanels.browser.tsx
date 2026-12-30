@@ -2107,6 +2107,32 @@ describe("settings panels", () => {
     expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
+  it("opts into Celestial mode and restores the default on this device only", async (context) => {
+    const fixture = settingsFixture(context);
+    const desktopBridge = createDesktopBridgeStub();
+    const save = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = save;
+    window.desktopBridge = desktopBridge;
+    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    await fixture.render(
+      <AppAtomRegistryProvider>
+        <AppearanceSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+    const toggle = page.getByRole("switch", { name: "Celestial mode" });
+    await expect.element(toggle).not.toBeChecked();
+    await fixture.input(() => toggle.click());
+    await expect.element(toggle).toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ celestialMode: true }));
+    await fixture.input(() =>
+      page.getByRole("button", { name: "Reset Celestial mode to default" }).click(),
+    );
+    await expect.element(toggle).not.toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ celestialMode: false }));
+    expect(updateClientSettings).not.toHaveBeenCalled();
+  });
+
   it("resizes oversized PNG and SVG sidebar images to WebP and rejects invalid images", async () => {
     const desktopBridge = createDesktopBridgeStub();
     window.desktopBridge = desktopBridge;

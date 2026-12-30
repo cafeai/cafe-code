@@ -27,6 +27,7 @@ export function getSettingsPageReset(
   const appearance = {
     interfaceScalePercent: uiText("Interface size", undefined, undefined, locale),
     appAccentColor: uiText("Accent", undefined, "accent color", locale),
+    celestialMode: uiText("Celestial mode", undefined, undefined, locale),
     continueBackgroundAnimations: uiText("Animate while unfocused", undefined, undefined, locale),
     showSidebarMascot: uiText("Image", undefined, "sidebar image", locale),
     sidebarImageSource: uiText("Image", undefined, "sidebar image", locale),

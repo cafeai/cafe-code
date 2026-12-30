@@ -128,7 +128,8 @@ import {
   getModelOptionsForModelChange,
   renderProviderTraitsMenuContent,
 } from "./composerProviderState";
-import { useThinkingLevelControl } from "./TraitsPicker";
+import { useComposerTraitControls } from "./TraitsPicker";
+import { celestialCatalog } from "./celestialPicker.logic";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { ContextWindowDetails } from "./ContextWindowDetails";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -2512,7 +2513,43 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     ...providerTraitsInput,
     section: "daybreak",
   });
-  const thinkingLevel = useThinkingLevelControl(providerTraitsInput);
+  // Use exactly the same visible, instance-scoped models and continuation
+  // constraints as the full picker. A model name cannot opt another driver in.
+  const celestialModels = useMemo(() => {
+    if (
+      !settings.celestialMode ||
+      selectedProvider !== "codex" ||
+      selectedProviderEntry?.driverKind !== "codex" ||
+      !selectedProviderEntry.enabled ||
+      !selectedProviderEntry.isAvailable ||
+      selectedProviderEntry.status !== "ready" ||
+      pluginAccount ||
+      (lockedProvider &&
+        lockedContinuationGroupKey &&
+        selectedProviderEntry.continuationGroupKey !== lockedContinuationGroupKey)
+    )
+      return null;
+    return celestialCatalog(
+      modelOptionsByInstance.get(selectedInstanceId) ?? [],
+      selectedModelForPickerWithCustomFallback,
+    );
+  }, [
+    settings.celestialMode,
+    selectedProvider,
+    selectedProviderEntry,
+    pluginAccount,
+    lockedProvider,
+    lockedContinuationGroupKey,
+    modelOptionsByInstance,
+    selectedInstanceId,
+    selectedModelForPickerWithCustomFallback,
+  ]);
+  const { thinkingLevel, celestial } = useComposerTraitControls(
+    providerTraitsInput,
+    celestialModels !== null,
+  );
+  const celestialPicker =
+    celestial && celestialModels ? { ...celestial, ...celestialModels } : null;
   const pendingPrimaryAction = useMemo(
     () =>
       activePendingProgress
@@ -5000,6 +5037,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   instanceEntries={providerInstanceEntries}
                   keybindings={keybindings}
                   modelOptionsByInstance={modelOptionsByInstance}
+                  celestial={celestialPicker}
                   open={isComposerModelPickerOpen}
                   {...(composerProviderState.modelPickerIconClassName
                     ? {
@@ -5014,6 +5052,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 />
 
                 <CompactComposerControlsMenu
+                  celestial={celestialPicker !== null}
                   showPlanSidebar={showPlanSidebarToggle}
                   planSidebarOpen={planSidebarOpen}
                   showGoalControl={goalControlsSupported}
@@ -5024,11 +5063,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   codexContextWindowControl={contextMenuItem}
                   providerActions={providerActions}
                   traitsTriggerLabel={
-                    providerTraitsMenuContent || providerDaybreakMenuContent
+                    !celestialPicker && (providerTraitsMenuContent || providerDaybreakMenuContent)
                       ? composerProviderState.traitsTriggerLabel
                       : null
                   }
-                  thinkingLevel={thinkingLevel}
+                  thinkingLevel={celestialPicker ? null : thinkingLevel}
                   onTogglePlanSidebar={togglePlanSidebar}
                   onOpenGoal={onOpenGoalDialog}
                   open={isComposerControlsMenuOpen}

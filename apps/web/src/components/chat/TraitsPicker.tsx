@@ -34,6 +34,7 @@ import { useComposerDraftStore, DraftId } from "../../composerDraftStore";
 import { getProviderModelCapabilities } from "../../providerModels";
 import { getLocalizedProviderOptionDescriptors } from "../../providerOptionPresentation";
 import { cn } from "~/lib/utils";
+import { celestialFastControl, type CelestialControls } from "./celestialPicker.logic";
 import {
   orderThinkingLevels,
   type ThinkingLevel,
@@ -337,12 +338,70 @@ function useTraitsEditor({
  * turn. Levels that work by editing the message (Ultrathink) stay in the menu:
  * scrolling past one must never rewrite what the user typed.
  */
-export function useThinkingLevelControl(
+export function useComposerTraitControls(
   input: TraitsMenuContentProps & TraitsPersistence,
+  enableCelestial: boolean,
+): { thinkingLevel: ThinkingLevelControl | null; celestial: CelestialControls | null } {
+  const editor = useTraitsEditor(input);
+  const thinkingLevel = useThinkingLevelControl(input, editor);
+  const conventional = { thinkingLevel, celestial: null };
+  if (!enableCelestial || input.provider !== "codex") return conventional;
+  const { descriptors, handleSelectChange, updateDescriptors } = editor;
+  const effort = findEffortDescriptor(descriptors);
+  if (effort?.id !== "reasoningEffort") return conventional;
+  const value = getDescriptorStringValue(effort);
+  // The native catalog can leave the initial effort inherited. Show that
+  // honestly until the user selects a level. Stale explicit selections stay
+  // in the ordinary menu with its existing recovery guidance.
+  if (value !== null && !thinkingLevel) return conventional;
+  const levels = orderThinkingLevels(
+    effort.options.filter(
+      (option) => option.id !== "persistent" && !effort.promptInjectedValues?.includes(option.id),
+    ),
+  );
+  if (levels.length === 0) return conventional;
+  const persistent = effort.options.find(
+    (option) => option.id === "persistent" && !effort.promptInjectedValues?.includes(option.id),
+  );
+  const owner = "onModelOptionsChange" in input ? null : (input.draftId ?? input.threadRef);
+  if (!owner) return conventional;
+  return {
+    thinkingLevel,
+    celestial: {
+      ownerKey: JSON.stringify([
+        owner,
+        input.providerInstanceId,
+        input.model,
+        levels.map((level) => level.id),
+        persistent?.id,
+      ]),
+      levels,
+      value,
+      persistent,
+      defaultLevel: effort.options.find(
+        (option) => option.isDefault && levels.some((level) => level.id === option.id),
+      )?.id,
+      fast: celestialFastControl(descriptors, (id, next) =>
+        updateDescriptors(replaceDescriptorCurrentValue(descriptors, id, next)),
+      ),
+      onChange: (id) => {
+        if (levels.some((level) => level.id === id) || persistent?.id === id)
+          handleSelectChange(effort, id);
+      },
+    },
+  };
+}
+
+function useThinkingLevelControl(
+  input: TraitsMenuContentProps & TraitsPersistence,
+  {
+    descriptors,
+    ultrathinkPromptControlled,
+    updateDescriptors,
+    handleSelectChange,
+  }: ReturnType<typeof useTraitsEditor>,
 ): ThinkingLevelControl | null {
   const uiLocale = useUiLocale();
-  const { descriptors, ultrathinkPromptControlled, updateDescriptors, handleSelectChange } =
-    useTraitsEditor(input);
   const target =
     "onModelOptionsChange" in input
       ? null

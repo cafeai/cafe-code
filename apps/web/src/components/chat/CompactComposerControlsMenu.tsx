@@ -2,7 +2,13 @@ import { useUiLocale, useUiPresentation } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
 import type { ProviderThreadGoalStatus } from "@cafecode/contracts";
 import { memo, useState, type ReactNode } from "react";
-import { ChevronDownIcon, EllipsisIcon, ListTodoIcon, TargetIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  EllipsisIcon,
+  ListTodoIcon,
+  SlidersHorizontalIcon,
+  TargetIcon,
+} from "lucide-react";
 import { useHasOnScreenKeyboard } from "../../hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
@@ -34,6 +40,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   traitsTriggerLabel?: string | null;
   /** Lets the button itself be scrolled or dragged between thinking levels. */
   thinkingLevel?: ThinkingLevelControl | null;
+  /** The sky already shows effort. Keep the full controls menu next to it. */
+  celestial?: boolean;
   onTogglePlanSidebar: () => void;
   onOpenGoal?: () => void;
   /** Optional controlled state so explicit shortcuts can open this menu. */
@@ -85,17 +93,21 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
       )}
       aria-label={uiText("More composer controls", undefined, undefined, uiLocale)}
       title={
-        thinkingLevel && props.traitsTriggerLabel
-          ? uiText(
-              "{level}. Scroll or drag to change it, or click for all options.",
-              { level: props.traitsTriggerLabel },
-              undefined,
-              uiLocale,
-            )
-          : (props.traitsTriggerLabel ?? undefined)
+        props.celestial
+          ? uiText("More composer controls", undefined, undefined, uiLocale)
+          : thinkingLevel && props.traitsTriggerLabel
+            ? uiText(
+                "{level}. Scroll or drag to change it, or click for all options.",
+                { level: props.traitsTriggerLabel },
+                undefined,
+                uiLocale,
+              )
+            : (props.traitsTriggerLabel ?? undefined)
       }
     >
-      {thinkingLevel ? (
+      {props.celestial ? (
+        <SlidersHorizontalIcon aria-hidden="true" className="size-4 shrink-0" />
+      ) : thinkingLevel ? (
         <>
           <ThinkingLevelDial key={thinkingLevel.ownerKey} control={thinkingLevel} />
           <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />

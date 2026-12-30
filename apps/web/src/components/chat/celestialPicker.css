@@ -1,0 +1,167 @@
+/* The canvas is a night sky in every theme. Mix the user's accent into
+   the sky and its luminous ink, keeping the popup border, type and focus
+   indicators on Cafe's ordinary tokens even with a light theme. */
+.celestial-picker {
+  --sky-ink: color-mix(in srgb, var(--color-white) 89%, var(--primary));
+  --sky-light: color-mix(in srgb, var(--primary) 37%, var(--color-white));
+  --sky-space: color-mix(in srgb, var(--color-black) 90%, var(--primary));
+  position: relative;
+  isolation: isolate;
+  width: min(22rem, calc(100vw - 1rem), max(15rem, var(--available-height, 80dvh)));
+  max-width: 100%;
+  margin-inline: auto;
+  aspect-ratio: 1;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  user-select: none;
+  color: var(--sky-ink);
+  background: radial-gradient(
+    ellipse at 50% 52%,
+    color-mix(in srgb, var(--sky-space) 94%, var(--primary)),
+    var(--sky-space) 75%
+  );
+}
+
+.celestial-picker canvas {
+  color: var(--sky-light);
+}
+.celestial-picker button {
+  color: inherit;
+  border-radius: 9999px;
+  transition:
+    color var(--duration-fast),
+    background var(--duration-fast),
+    transform var(--duration-base),
+    opacity var(--duration-base);
+}
+.celestial-picker button:hover {
+  background: color-mix(in srgb, var(--sky-ink) 10%, transparent);
+}
+.celestial-heading {
+  position: absolute;
+  top: 3%;
+  inset-inline: 3%;
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr) 2.5rem;
+  align-items: start;
+}
+.celestial-level {
+  color: var(--sky-light);
+  font-size: min(1.22rem, 5.5vw);
+  line-height: 1.25;
+  letter-spacing: -0.025em;
+}
+.celestial-level span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: celestial-change var(--duration-base) ease-out;
+}
+@keyframes celestial-change {
+  from {
+    opacity: 0.65;
+    transform: translateY(0.1rem);
+  }
+}
+.celestial-picker .celestial-fast[aria-pressed="true"] {
+  color: color-mix(in srgb, var(--destructive) 30%, var(--sky-ink));
+}
+.celestial-fast[aria-pressed="true"] svg {
+  fill: currentColor;
+  opacity: 1;
+}
+.celestial-picker .celestial-neighbor {
+  position: absolute;
+  top: 32%;
+  width: 15%;
+  height: 40%;
+  align-items: flex-end;
+  border-radius: var(--radius-lg);
+  opacity: 0.7;
+}
+.celestial-picker .celestial-neighbor:hover {
+  opacity: 1;
+}
+.celestial-scrub {
+  position: absolute;
+  top: 23%;
+  left: 15%;
+  width: 70%;
+  height: 56%;
+  margin: 0;
+  opacity: 0;
+  cursor: grab;
+  touch-action: pan-y;
+}
+.celestial-scrub:active {
+  cursor: grabbing;
+}
+.celestial-picker:has(.celestial-scrub:focus-visible) .celestial-level {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.celestial-rail {
+  position: absolute;
+  bottom: 3.5%;
+  inset-inline: 4%;
+  display: flex;
+  align-items: center;
+  gap: 3%;
+}
+.celestial-levels {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  flex: 1;
+  min-width: 0;
+  transition:
+    opacity var(--duration-base),
+    transform var(--duration-base);
+}
+.celestial-levels:not(:last-child) {
+  padding-right: 2%;
+  border-right: 1px solid color-mix(in srgb, var(--sky-ink) 23%, transparent);
+}
+.celestial-levels[inert] {
+  opacity: 0;
+  transform: translateY(0.4rem);
+}
+.celestial-levels button {
+  flex: 1;
+  min-width: 0;
+  max-width: 3rem;
+  opacity: 0.57;
+}
+.celestial-levels button::after {
+  min-width: 0;
+}
+.celestial-levels button:hover,
+.celestial-levels button[aria-pressed="true"] {
+  opacity: 1;
+}
+.celestial-levels button[aria-pressed="true"] {
+  transform: scale(1.15);
+  filter: drop-shadow(0 0 0.4rem var(--primary));
+}
+.celestial-picker .celestial-infinity {
+  background: var(--sky-ink);
+  color: var(--sky-space);
+}
+.celestial-picker .celestial-infinity:hover {
+  background: var(--sky-light);
+}
+.celestial-picker .celestial-infinity[aria-pressed="true"] {
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+@media (prefers-reduced-motion: reduce) {
+  .celestial-picker button,
+  .celestial-levels,
+  .celestial-level span {
+    transition: none;
+    animation: none;
+    transform: none;
+  }
+}

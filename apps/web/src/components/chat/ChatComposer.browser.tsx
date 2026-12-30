@@ -627,6 +627,126 @@ async function captureComputerUse(owner: ComposerOwner, variant: string) {
 }
 
 describe("provider-specific composer menu actions", () => {
+  it("uses only the active Codex account’s models, efforts and tiers in opt-in Celestial mode", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      // Use a named account alongside the built-in Codex instance. A model
+      // change must keep the exact account, and only Astra offers Persistent.
+      const instanceId = ProviderInstanceId.make("codex-work");
+      const sol = "gpt-6.2-sol";
+      const astra = "gpt-6.3-astra";
+      const work: ServerProvider = {
+        ...provider("codex", instanceId, "Codex work"),
+        codexModelCatalogSource: "native",
+        models: [sol, astra].map((slug) => ({
+          slug,
+          name: slug,
+          isCustom: false,
+          capabilities: createModelCapabilities({
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Reasoning",
+                type: "select",
+                currentValue: "low",
+                options: [
+                  { id: "low", label: "Low", isDefault: true },
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High" },
+                  ...(slug === astra ? [{ id: "persistent", label: "Persistent" }] : []),
+                ],
+              },
+              {
+                id: "serviceTier",
+                label: "Service tier",
+                type: "select",
+                options: [
+                  { id: "default", label: "Standard" },
+                  { id: "priority", label: "Fast" },
+                ],
+              },
+            ],
+          }),
+        })),
+      };
+      const activeThread = thread();
+      activeThread.session = { ...activeThread.session!, providerInstanceId: instanceId };
+      activeThread.modelSelection = createModelSelection(instanceId, sol);
+      await using fixture = await mountComposer(
+        1100,
+        {
+          activeThread,
+          activeThreadModelSelection: activeThread.modelSelection,
+          providerStatuses: providers.map((entry) =>
+            entry.instanceId === instanceId ? work : entry,
+          ),
+        },
+        owner,
+      );
+      const selection = () => fixture.composerRef.current?.getSendContext().selectedModelSelection;
+      const option = (id: string) => selection()?.options?.find((entry) => entry.id === id)?.value;
+      const trigger = page.getByRole("button", { name: /Celestial mode/ });
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const click = (name: string) => owner.observe("selection", () => button(name).click());
+      expect(selection()).toMatchObject({ instanceId, model: sol });
+      expect(trigger.elements()).toHaveLength(0);
+      await fixture.update({ settings: { ...DEFAULT_UNIFIED_SETTINGS, celestialMode: true } });
+      await owner.observe("controls", () => trigger.click());
+
+      // Interact through the real native range, then read the same dispatch
+      // snapshot as Send. The scene alone cannot attest to an option change.
+      const slider = page.getByRole("slider", { name: "Reasoning effort" });
+      await owner.observe("controls", () => slider.click());
+      expect(button("Persistent").elements()).toHaveLength(0);
+      await owner.observe("keyboard", () => userEvent.keyboard("{End}"));
+      await owner.observe("assertion", () =>
+        expect.poll(() => option("reasoningEffort")).toBe("high"),
+      );
+      expect(option("serviceTier")).toBe("default");
+      await click("Next model");
+      await owner.observe("assertion", () =>
+        expect.poll(selection).toMatchObject({ instanceId, model: astra }),
+      );
+      await click("Fast mode");
+      await click("Persistent");
+      await owner.observe("assertion", () =>
+        expect.poll(() => option("reasoningEffort")).toBe("persistent"),
+      );
+      expect(option("serviceTier")).toBe("priority");
+      await click("Persistent");
+      await owner.observe("assertion", () =>
+        expect.poll(() => option("reasoningEffort")).toBe("high"),
+      );
+      // The adjacent controls still own the full menu, including actions
+      // unrelated to choosing a model, even with the dial folded into the sky.
+      await owner.observe("keyboard", () => userEvent.keyboard("{Escape}"));
+      await click("More composer controls");
+      for (const name of ["Subagent limit…", "Context window…"]) {
+        await owner.observe("assertion", () =>
+          expect.element(page.getByRole("menuitem", { name, exact: true })).toBeVisible(),
+        );
+      }
+      await owner.observe("keyboard", () => userEvent.keyboard("{Escape}"));
+      await owner.observe("controls", () => trigger.click());
+
+      // The ordinary picker still owns cross-provider changes, including
+      // returning the composer to its conventional controls on another driver.
+      await click("All models");
+      await click("Claude personal");
+      await owner.observe("selection", () =>
+        page.getByRole("listbox").getByText("Claude personal model", { exact: true }).click(),
+      );
+      await owner.observe("assertion", () =>
+        expect.poll(() => selection()?.instanceId).toBe("claudeAgent"),
+      );
+      expect(trigger.elements()).toHaveLength(0);
+      expect(fixture.composerRef.current?.readSnapshot().value).toBe(
+        "Unsent prompt must remain here",
+      );
+      expect(fixture.onSend).not.toHaveBeenCalled();
+    });
+  });
+
   it("sends the saved Codex model and options before the live catalog arrives", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {

@@ -145,6 +145,21 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
     expect(getDevicePreferencesSnapshot().installedRenderPlugins).toEqual(installedRenderPlugins);
   });
 
+  it("enables Celestial mode only from an explicit device choice across reloads", async () => {
+    localStorage.setItem(
+      CLIENT_SETTINGS_STORAGE_KEY,
+      JSON.stringify({ ...DEFAULT_CLIENT_SETTINGS, celestialMode: true }),
+    );
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().celestialMode).toBe(false);
+    for (const celestialMode of [true, false]) {
+      updateDevicePreferences({ celestialMode });
+      __resetDevicePreferencesForTests();
+      await hydrateDevicePreferences();
+      expect(getDevicePreferencesSnapshot().celestialMode).toBe(celestialMode);
+    }
+  });
+
   it("wraps by default on older devices and restores both word wrap choices across reloads", async () => {
     window.localStorage.setItem(
       DEVICE_PREFERENCES_STORAGE_KEY,

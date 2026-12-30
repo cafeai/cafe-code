@@ -22,6 +22,7 @@ import {
   DEFAULT_AMBIANCE_SURFACE_COMPOSER,
   DEFAULT_AMBIANCE_SURFACE_SIDEBAR,
   DEFAULT_AMBIANCE_SURFACE_THREAD,
+  DEFAULT_CELESTIAL_MODE,
   DEFAULT_CHAT_CLICK_BEHAVIOR,
   DEFAULT_CHAT_COPY_FORMAT,
   DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
@@ -172,6 +173,10 @@ export const DevicePreferencesSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   enabledRenderPlugins: EnabledRenderPlugins.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  // The visual picker is opt-in for this device. It never changes model or effort defaults.
+  celestialMode: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CELESTIAL_MODE)),
+  ),
   languagePreference: UiLanguagePreference.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
   ),
@@ -269,6 +274,7 @@ export type DevicePreferences = typeof DevicePreferencesSchema.Type;
 export const DevicePreferencesPatch = Schema.Struct({
   installedRenderPlugins: Schema.optionalKey(InstalledRenderPlugins),
   enabledRenderPlugins: Schema.optionalKey(EnabledRenderPlugins),
+  celestialMode: Schema.optionalKey(Schema.Boolean),
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
   showDeskTabs: Schema.optionalKey(Schema.Boolean),
@@ -325,16 +331,20 @@ export function isDevicePreferencesKey(value: string): value is DevicePreference
 export function extractDevicePreferences(
   source: Pick<
     ClientSettings,
-    Exclude<DevicePreferencesKey, "enabledRenderPlugins" | "installedRenderPlugins">
+    Exclude<
+      DevicePreferencesKey,
+      "enabledRenderPlugins" | "installedRenderPlugins" | "celestialMode"
+    >
   >,
   options?: { readonly includeNotifications?: boolean },
 ): DevicePreferences {
   const includeNotifications = options?.includeNotifications ?? true;
   return {
     // A legacy snapshot (including the server seed on first write) can never
-    // opt this device into a renderer plugin.
+    // opt this device into a renderer plugin or the celestial picker.
     installedRenderPlugins: [],
     enabledRenderPlugins: [],
+    celestialMode: DEFAULT_CELESTIAL_MODE,
     languagePreference: source.languagePreference,
     chatClickBehavior: source.chatClickBehavior,
     showDeskTabs: source.showDeskTabs,

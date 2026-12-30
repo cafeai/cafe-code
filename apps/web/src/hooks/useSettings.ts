@@ -268,7 +268,11 @@ export function getClientSettings(): ClientSettings {
           notificationsEnabled: devicePrefs.notificationsEnabled,
           userInputNotificationsEnabled: devicePrefs.userInputNotificationsEnabled,
         }
-      : Struct.omit(devicePrefs, ["installedRenderPlugins", "enabledRenderPlugins"]);
+      : Struct.omit(devicePrefs, [
+          "installedRenderPlugins",
+          "enabledRenderPlugins",
+          "celestialMode",
+        ]);
   return {
     ...baseClientSettings,
     ...machine,
@@ -349,6 +353,7 @@ export function useSettings<T = UnifiedSettings>(
       !remote && serverConfig !== null && !hasPersistedDevicePreferences()
         ? {
             enabledRenderPlugins: devicePreferences.enabledRenderPlugins,
+            celestialMode: devicePreferences.celestialMode,
             notificationsEnabled: devicePreferences.notificationsEnabled,
             userInputNotificationsEnabled: devicePreferences.userInputNotificationsEnabled,
           }
