@@ -967,9 +967,26 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
       ),
     );
     let index = 0;
+    const unexpectedSocketErrors: string[] = [];
+    const closedSockets: Promise<void>[] = [];
+    let responsesStarted = 0;
     const rawServer = createNetServer((socket) => {
       const testCase = rawCases[index++] ?? { head: "" };
+      const malformed = index < validId;
+      let responding = false;
+      // A rejected frame can close the peer while its remaining bytes are
+      // still in the kernel's write queue. Own that socket through close,
+      // including errors delivered after end(). A reset before a response
+      // or on the valid control must still fail this test.
+      socket.on("error", (error: NodeJS.ErrnoException) => {
+        if (malformed && responding && (error.code === "ECONNRESET" || error.code === "EPIPE"))
+          return;
+        unexpectedSocketErrors.push(error.code ?? "unknown");
+      });
+      closedSockets.push(new Promise<void>((resolve) => socket.once("close", () => resolve())));
       socket.once("data", () => {
+        responsesStarted++;
+        responding = true;
         const tail = testCase.tail;
         if (tail !== undefined) {
           socket.write(testCase.head, () => {
@@ -988,12 +1005,12 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
       rawServer.once("error", reject);
       rawServer.listen(0, "127.0.0.1", resolve);
     });
-    cleanups.push(
-      () =>
-        new Promise<void>((resolve) => {
-          rawServer.close(() => resolve());
-        }),
-    );
+    // Join the same close from the normal and failure paths so the
+    // assertions below include late socket failures from every case.
+    let closing: Promise<void> | undefined;
+    const closeRawServer = () =>
+      (closing ??= new Promise<void>((resolve) => rawServer.close(() => resolve())));
+    cleanups.push(closeRawServer);
     const addr = rawServer.address();
     if (!addr || typeof addr === "string") throw new Error("Missing raw TCP port.");
 
@@ -1015,6 +1032,10 @@ describe.skipIf(!isPosix)("native Rust loopback MCP bridge", () => {
 
     bridge.child.stdin.end();
     expect((await bridge.exited).code).toBe(0);
+    await closeRawServer();
+    await Promise.all(closedSockets);
+    expect(responsesStarted).toBe(validId);
+    expect(unexpectedSocketErrors).toEqual([]);
   });
 
   it("detects stdin POLLHUP while stdout is backpressured and closes live HTTP sockets promptly", async () => {
