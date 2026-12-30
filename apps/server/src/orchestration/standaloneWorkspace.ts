@@ -406,13 +406,18 @@ export const makeStandaloneWorkspaceStore = Effect.gen(function* () {
     threadId: ThreadId,
     provisionalOperationId?: CommandId,
   ) {
-    // Serialize reference release with fork admission. Two concurrent deletes
-    // cannot both see the other owner and leave an unowned directory behind.
+    // Serialize reference release with fork admission and chat retirement.
+    // A purged chat also lacks a projection, but its ownership is permanent
+    // evidence for Storage. Late fork rollback must not mistake it for an
+    // uncommitted reservation just because the operation ID still matches.
     const row = yield* withWriteTransaction(
       sql,
       Effect.gen(function* () {
         const [current] = yield* ownership(threadId);
         if (!current) return undefined;
+        const retired =
+          yield* sql`SELECT 1 FROM hard_deleted_threads WHERE thread_id = ${threadId} LIMIT 1`;
+        if (retired.length > 0) return undefined;
         if (provisionalOperationId !== undefined) {
           // Check the exact preparing command and projection absence under the
           // same writer transaction as reference release/quarantine reservation.
@@ -503,6 +508,17 @@ export const makeStandaloneWorkspaceStore = Effect.gen(function* () {
           const leaf = await inspectDirectory(original, false, expected, rootIdentity, signal);
           if (currentRow.directoryInode !== null && !equalIdentity(currentRow, leaf))
             throw new StandaloneWorkspaceError({ message: "Leaf identity changed" });
+          // Keep an occupied legacy allocation at its original path. Peek at
+          // one entry only, regardless of directory size. This is a courtesy
+          // check before moving the directory. Only rmdir below enforces
+          // emptiness in the presence of concurrent writers.
+          const entries = await fs.opendir(original, { bufferSize: 1 });
+          try {
+            if ((await entries.read()) !== null)
+              throw new StandaloneWorkspaceError({ message: "Directory is in use" });
+          } finally {
+            await entries.close();
+          }
           signal.throwIfAborted();
           await fs.rename(original, quarantine);
           held = await inspectDirectory(quarantine, false, leaf, rootIdentity, signal);
@@ -522,17 +538,20 @@ export const makeStandaloneWorkspaceStore = Effect.gen(function* () {
           )
         )
           throw new StandaloneWorkspaceError({ message: "Root identity changed" });
-        // Node rm unlinks child symlinks rather than following their targets.
+        // Rollback is authorized to retire an empty allocation only. Even
+        // after successful identity checks, a provider may have produced work
+        // or an independent writer may have added a file. Let the filesystem
+        // check emptiness atomically and keep the reservation on refusal.
         signal.throwIfAborted();
-        await fs.rm(quarantine, { recursive: true });
+        await fs.rmdir(quarantine);
       }
     });
     yield* sql`DELETE FROM standalone_thread_workspaces WHERE thread_id = ${threadId} AND workspace_id = ${row.workspaceId}`;
   });
   const remove = (threadId: ThreadId) => releaseWorkspace(threadId);
-  // Call only after confirmed provider-fork retirement. The final provisional
-  // reference uses the same durable identity/quarantine cleanup as hard delete,
-  // including when its source was retired during native fork preparation.
+  // Call only after confirmed provider-fork retirement. Usually this releases
+  // just a provisional reference, including when the source chat was purged
+  // during preparation. Never use this to remove a chat's working files.
   const discardFork = (target: ThreadId, operationId: CommandId) =>
     releaseWorkspace(target, operationId).pipe(Effect.asVoid);
   return { resolve, readExisting, remove, shareFork, discardFork };

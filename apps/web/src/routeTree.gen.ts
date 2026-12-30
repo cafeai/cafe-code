@@ -30,6 +30,7 @@ import { Route as SettingsProvidersRouteImport } from './routes/settings.provide
 import { Route as SettingsRecentlyDeletedRouteImport } from './routes/settings.recently-deleted'
 import { Route as SettingsSourceControlRouteImport } from './routes/settings.source-control'
 import { Route as SettingsStatsRouteImport } from './routes/settings.stats'
+import { Route as SettingsStorageRouteImport } from './routes/settings.storage'
 import { Route as SettingsSystemRouteImport } from './routes/settings.system'
 import { Route as ChatEnvironmentIdThreadIdRouteImport } from './routes/_chat.$environmentId.$threadId'
 import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draftId'
@@ -138,6 +139,11 @@ const SettingsStatsRoute = SettingsStatsRouteImport.update({
   path: '/stats',
   getParentRoute: () => SettingsRoute,
 } as any)
+const SettingsStorageRoute = SettingsStorageRouteImport.update({
+  id: '/storage',
+  path: '/storage',
+  getParentRoute: () => SettingsRoute,
+} as any)
 const SettingsSystemRoute = SettingsSystemRouteImport.update({
   id: '/system',
   path: '/system',
@@ -176,6 +182,7 @@ export interface FileRoutesByFullPath {
   '/settings/recently-deleted': typeof SettingsRecentlyDeletedRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
   '/settings/stats': typeof SettingsStatsRoute
+  '/settings/storage': typeof SettingsStorageRoute
   '/settings/system': typeof SettingsSystemRoute
   '/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
   '/draft/$draftId': typeof ChatDraftDraftIdRoute
@@ -200,6 +207,7 @@ export interface FileRoutesByTo {
   '/settings/recently-deleted': typeof SettingsRecentlyDeletedRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
   '/settings/stats': typeof SettingsStatsRoute
+  '/settings/storage': typeof SettingsStorageRoute
   '/settings/system': typeof SettingsSystemRoute
   '/': typeof ChatIndexRoute
   '/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
@@ -227,6 +235,7 @@ export interface FileRoutesById {
   '/settings/recently-deleted': typeof SettingsRecentlyDeletedRoute
   '/settings/source-control': typeof SettingsSourceControlRoute
   '/settings/stats': typeof SettingsStatsRoute
+  '/settings/storage': typeof SettingsStorageRoute
   '/settings/system': typeof SettingsSystemRoute
   '/_chat/': typeof ChatIndexRoute
   '/_chat/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
@@ -255,6 +264,7 @@ export interface FileRouteTypes {
     | '/settings/recently-deleted'
     | '/settings/source-control'
     | '/settings/stats'
+    | '/settings/storage'
     | '/settings/system'
     | '/$environmentId/$threadId'
     | '/draft/$draftId'
@@ -279,6 +289,7 @@ export interface FileRouteTypes {
     | '/settings/recently-deleted'
     | '/settings/source-control'
     | '/settings/stats'
+    | '/settings/storage'
     | '/settings/system'
     | '/'
     | '/$environmentId/$threadId'
@@ -305,6 +316,7 @@ export interface FileRouteTypes {
     | '/settings/recently-deleted'
     | '/settings/source-control'
     | '/settings/stats'
+    | '/settings/storage'
     | '/settings/system'
     | '/_chat/'
     | '/_chat/$environmentId/$threadId'
@@ -466,6 +478,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsStatsRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/settings/storage': {
+      id: '/settings/storage'
+      path: '/storage'
+      fullPath: '/settings/storage'
+      preLoaderRoute: typeof SettingsStorageRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/settings/system': {
       id: '/settings/system'
       path: '/system'
@@ -522,6 +541,7 @@ interface SettingsRouteChildren {
   SettingsRecentlyDeletedRoute: typeof SettingsRecentlyDeletedRoute
   SettingsSourceControlRoute: typeof SettingsSourceControlRoute
   SettingsStatsRoute: typeof SettingsStatsRoute
+  SettingsStorageRoute: typeof SettingsStorageRoute
   SettingsSystemRoute: typeof SettingsSystemRoute
 }
 
@@ -543,6 +563,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsRecentlyDeletedRoute: SettingsRecentlyDeletedRoute,
   SettingsSourceControlRoute: SettingsSourceControlRoute,
   SettingsStatsRoute: SettingsStatsRoute,
+  SettingsStorageRoute: SettingsStorageRoute,
   SettingsSystemRoute: SettingsSystemRoute,
 }
 

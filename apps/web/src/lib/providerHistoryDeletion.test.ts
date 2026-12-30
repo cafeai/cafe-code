@@ -48,6 +48,8 @@ it.each([
       const current = getActiveConfirmRequest();
       if (!current) return;
       reviewed++;
+      expect(current.message).toContain("Standalone workspace files will be kept.");
+      expect(current.message).toContain("Settings → Storage");
       expect(current.choice?.checked).toBe(enabled);
       expect(current.choice?.description).toContain("Grok Home · 2 sessions");
       expect(current.choice?.description).toContain("remote history");
@@ -79,6 +81,16 @@ it("drops every ticket when another preview fails and offers only a local purge"
   const confirm = vi.fn(async () => true);
   expect((await reviewPermanentDeletion(targets, "Delete?", "en", confirm))?.size).toBe(0);
   expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Only the Cafe copy"));
+  expect(confirm).toHaveBeenCalledWith(
+    expect.stringContaining("Standalone workspace files will be kept."),
+  );
+});
+
+it("discloses workspace retention for local-only deletion and honors cancellation", async () => {
+  fixture.preview.mockResolvedValue({ ...plan, providers: [], unverified: 0 });
+  const confirm = vi.fn(async () => false);
+  expect(await reviewPermanentDeletion(targets, "Empty Trash?", "en", confirm)).toBeNull();
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Settings → Storage"));
 });
 
 it("reports uncertain outcomes without advising an automatic retry", () => {

@@ -71,3 +71,5 @@ export const RELEASE_COMPOSER_DICTATION_CAPTURE_CHANNEL =
 export const GET_ADVERTISED_ENDPOINTS_CHANNEL = "desktop:get-advertised-endpoints";
 export const GET_APP_ICON_STATE_CHANNEL = "desktop:get-app-icon-state";
 export const SET_APP_ICON_CHANNEL = "desktop:set-app-icon";
+export const GET_STORAGE_OVERVIEW_CHANNEL = "desktop:get-storage-overview";
+export const APPLY_STORAGE_ACTION_CHANNEL = "desktop:apply-storage-action";

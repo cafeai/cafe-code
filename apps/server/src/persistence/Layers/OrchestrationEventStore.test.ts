@@ -66,6 +66,10 @@ layer("OrchestrationEventStore", (it) => {
       assert.equal(replayed.length, 1);
       assert.equal(replayed[0]?.type, "project.created");
       assert.equal(replayed[0]?.metadata.adapterKey, "codex");
+      // The approved maintenance encoding must round-trip every event field.
+      yield* sql`UPDATE orchestration_events SET correlation_id=X'' WHERE event_id=${appended.eventId}`;
+      const after = yield* Stream.runCollect(eventStore.readFromSequence(0, 10));
+      assert.deepEqual(Array.from(after), replayed);
     }),
   );
 

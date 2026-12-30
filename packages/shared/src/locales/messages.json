@@ -300,7 +300,7 @@
   },
   "About & diagnostics": {
     "message": "About & diagnostics",
-    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:214"]
+    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:223"]
   },
   "About Computer Use": {
     "message": "About Computer Use",
@@ -467,7 +467,7 @@
   },
   "Access": {
     "message": "Access",
-    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:188"]
+    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:197"]
   },
   "Account": {
     "message": "Account",
@@ -854,7 +854,7 @@
     "message": "Agents",
     "locations": [
       "apps/web/src/components/settings/AgentsSettings.tsx:1592",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:157",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:166",
       "apps/web/src/components/settings/settingsSearchIndex.ts:570"
     ]
   },
@@ -983,7 +983,7 @@
     "message": "Also delete provider history",
     "locations": [
       "apps/web/src/components/settings/ChatHistorySettings.tsx:176",
-      "apps/web/src/lib/providerHistoryDeletion.ts:95"
+      "apps/web/src/lib/providerHistoryDeletion.ts:107"
     ]
   },
   "Alt": {
@@ -1057,7 +1057,7 @@
   },
   "An unexpected router error occurred.": {
     "message": "An unexpected router error occurred.",
-    "locations": ["apps/web/src/routes/__root.tsx:379"]
+    "locations": ["apps/web/src/routes/__root.tsx:381"]
   },
   "An unknown error occurred. Please try again later.": {
     "message": "An unknown error occurred. Please try again later.",
@@ -1121,7 +1121,7 @@
   "App": {
     "message": "App",
     "locations": [
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:91",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:93",
       "apps/web/src/providerSkillPresentation.ts:30",
       "apps/web/src/providerSkillPresentation.ts:34"
     ]
@@ -1153,7 +1153,7 @@
     "message": "Appearance",
     "locations": [
       "apps/web/src/components/settings/SettingsPanels.tsx:672",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:104",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:106",
       "apps/web/src/components/settings/settingsSearchIndex.ts:178"
     ]
   },
@@ -1184,6 +1184,10 @@
   "Apply custom style": {
     "message": "Apply custom style",
     "locations": ["apps/web/src/components/global-dictation/GlobalDictationOverlay.tsx:850"]
+  },
+  "Apply once": {
+    "message": "Apply once",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:94"]
   },
   "Applying <slot1></slot1> starts from the original transcript and replaces your manual edits.": {
     "message": "Applying <slot1></slot1> starts from the original transcript and replaces your manual edits.",
@@ -1246,6 +1250,10 @@
   "Archive {value0}": {
     "message": "Archive {value0}",
     "locations": ["apps/web/src/components/Sidebar.tsx:992"]
+  },
+  "Archived": {
+    "message": "Archived",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:30"]
   },
   "Archived ({count})": {
     "message": "Archived ({count})",
@@ -1388,6 +1396,10 @@
   "Attachment transfer was cancelled or timed out. Please retry.": {
     "message": "Attachment transfer was cancelled or timed out. Please retry.",
     "locations": ["apps/web/src/attachments/fileAttachmentErrors.ts:55"]
+  },
+  "Attachments": {
+    "message": "Attachments",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:62"]
   },
   "Attachments changed. Check the previous queue request before dismissing the warning and starting a new request.": {
     "message": "Attachments changed. Check the previous queue request before dismissing the warning and starting a new request.",
@@ -1617,7 +1629,7 @@
   },
   "Back to chats": {
     "message": "Back to chats",
-    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:325"]
+    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:346"]
   },
   "Back to cleanup": {
     "message": "Back to cleanup",
@@ -1797,6 +1809,10 @@
     "message": "Budget reached",
     "locations": ["apps/web/src/components/chat/ThreadGoalControl.tsx:108"]
   },
+  "Build artifacts": {
+    "message": "Build artifacts",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:46"]
+  },
   "Build mismatch": {
     "message": "Build mismatch",
     "locations": ["apps/web/src/components/sidebar/SidebarDevBadge.tsx:158"]
@@ -1816,6 +1832,10 @@
   "Bundled runtime": {
     "message": "Bundled runtime",
     "locations": ["apps/web/src/components/settings/providerSettingsPresentation.ts:43"]
+  },
+  "Busy": {
+    "message": "Busy",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:34"]
   },
   "By model": {
     "message": "By model",
@@ -2193,6 +2213,7 @@
       "apps/desktop/src/app/DesktopApp.ts:346",
       "apps/desktop/src/app/DesktopApp.ts:347",
       "apps/desktop/src/ipc/methods/chatFilePreview.ts:55",
+      "apps/desktop/src/ipc/methods/storage.ts:49",
       "apps/desktop/src/settings/DesktopRemoteCertificates.ts:216",
       "apps/desktop/src/updates/DesktopUpdates.ts:448",
       "apps/web/src/components/ConfirmDialogHost.tsx:76",
@@ -2235,6 +2256,7 @@
       "apps/web/src/components/settings/SavedEnvironmentsSettings.tsx:1046",
       "apps/web/src/components/settings/SavedEnvironmentsSettings.tsx:590",
       "apps/web/src/components/settings/SavedEnvironmentsSettings.tsx:635",
+      "apps/web/src/components/settings/StorageReview.tsx:354",
       "apps/web/src/components/settings/TwoFactorManagementRow.tsx:274",
       "apps/web/src/components/sidebar/ProjectChatHistory.tsx:531",
       "apps/web/src/components/visualizations/VisualizationCard.tsx:1002",
@@ -2274,6 +2296,10 @@
       "apps/web/src/components/chat/MessagesTimeline.tsx:2736",
       "apps/web/src/workLogPresentation.ts:451"
     ]
+  },
+  "Cancelled. Refresh before another review.": {
+    "message": "Cancelled. Refresh before another review.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:17"]
   },
   "Captured command output was truncated.": {
     "message": "Captured command output was truncated.",
@@ -2371,7 +2397,7 @@
       "apps/web/src/components/settings/ChatHistorySettings.tsx:149",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:369",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:852",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:128",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:130",
       "apps/web/src/components/settings/settingsSearchIndex.ts:53",
       "apps/web/src/components/sidebar/ProjectChatHistory.tsx:166"
     ]
@@ -2441,7 +2467,7 @@
     "message": "Chats & tabs",
     "locations": [
       "apps/web/src/components/settings/SettingsPanels.tsx:797",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:119",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:121",
       "apps/web/src/components/settings/settingsSearchIndex.ts:424"
     ]
   },
@@ -2559,6 +2585,10 @@
       "apps/web/src/components/settings/ChatHistorySettings.tsx:885"
     ]
   },
+  "Check the exact details in the desktop confirmation before approving.": {
+    "message": "Check the exact details in the desktop confirmation before approving.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:344"]
+  },
   "Check the group and Trash before trying again.": {
     "message": "Check the group and Trash before trying again.",
     "locations": ["apps/web/src/components/sidebar/useThreadGroupMenu.ts:80"]
@@ -2573,7 +2603,7 @@
   },
   "Check the provider before trying again.": {
     "message": "Check the provider before trying again.",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:130"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:142"]
   },
   "Check the queue and chat. Submit the unchanged draft to retry the same request. Dismissing this notice lets you queue a new request, which could duplicate the message.": {
     "message": "Check the queue and chat. Submit the unchanged draft to retry the same request. Dismissing this notice lets you queue a new request, which could duplicate the message.",
@@ -2673,6 +2703,10 @@
   "Checking sign-in status…": {
     "message": "Checking sign-in status…",
     "locations": ["apps/web/src/components/settings/GeminiRemoteLoginDialog.tsx:339"]
+  },
+  "Checking storage…": {
+    "message": "Checking storage…",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:262"]
   },
   "Checking the Grok connection…": {
     "message": "Checking the Grok connection…",
@@ -3407,6 +3441,10 @@
       "apps/web/src/components/chat/ChatComposer.tsx:2319"
     ]
   },
+  "Compact event metadata": {
+    "message": "Compact event metadata",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:91"]
+  },
   "Compacted": {
     "message": "Compacted",
     "locations": ["apps/web/src/components/settings/DiagnosticsSettings.tsx:2205"]
@@ -3515,6 +3553,10 @@
       "apps/web/src/components/chat/taskProgressPresentation.ts:32",
       "apps/web/src/session-logic.ts:1258"
     ]
+  },
+  "Completed. Refresh to review current sizes.": {
+    "message": "Completed. Refresh to review current sizes.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:15"]
   },
   "Completing Claude sign-in…": {
     "message": "Completing Claude sign-in…",
@@ -3881,6 +3923,10 @@
     "message": "Continue in new chat",
     "locations": ["apps/web/src/components/chat/ThreadErrorBanner.tsx:231"]
   },
+  "Continue to confirmation": {
+    "message": "Continue to confirmation",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:367"]
+  },
   "Continue to secure site →": {
     "message": "Continue to secure site →",
     "locations": ["apps/server/src/http.ts:376"]
@@ -4224,6 +4270,10 @@
     "message": "Could not check the source branch hash.",
     "locations": ["apps/desktop/src/updates/DesktopSourceUpdates.ts:516"]
   },
+  "Could not confirm the result. Refresh to check what changed.": {
+    "message": "Could not confirm the result. Refresh to check what changed.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:26"]
+  },
   "Could not confirm this action. Refresh the task status before taking another action.": {
     "message": "Could not confirm this action. Refresh the task status before taking another action.",
     "locations": ["apps/web/src/components/chat/SubagentTaskControls.tsx:127"]
@@ -4495,6 +4545,10 @@
   "Could not read local git branch or commit.": {
     "message": "Could not read local git branch or commit.",
     "locations": ["apps/desktop/src/updates/DesktopSourceUpdates.ts:236"]
+  },
+  "Could not read storage. Try refreshing.": {
+    "message": "Could not read storage. Try refreshing.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:257"]
   },
   "Could not read that image.": {
     "message": "Could not read that image.",
@@ -4962,7 +5016,8 @@
     "message": "Current",
     "locations": [
       "apps/web/src/components/chat/taskProgressPresentation.ts:35",
-      "apps/web/src/components/settings/DiagnosticsSettings.tsx:866"
+      "apps/web/src/components/settings/DiagnosticsSettings.tsx:866",
+      "apps/web/src/components/settings/StorageReview.tsx:28"
     ]
   },
   "Current chat": {
@@ -5140,6 +5195,18 @@
       "apps/web/src/components/settings/settingsSearchIndex.ts:162"
     ]
   },
+  "Database": {
+    "message": "Database",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:59"]
+  },
+  "Database grew by {size} in the past week.": {
+    "message": "Database grew by {size} in the past week.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:70"]
+  },
+  "Database maintenance": {
+    "message": "Database maintenance",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:291"]
+  },
   "Day": {
     "message": "Day",
     "locations": ["apps/web/src/components/chat/ScheduledFollowupEditor.tsx:707"]
@@ -5174,7 +5241,15 @@
   },
   "Debug": {
     "message": "Debug",
-    "locations": ["apps/web/src/components/settings/DataProfileSettings.tsx:19"]
+    "locations": [
+      "apps/web/src/components/settings/DataProfileSettings.tsx:19",
+      "apps/web/src/components/settings/StorageReview.tsx:333",
+      "apps/web/src/components/settings/StorageSettings.tsx:96"
+    ]
+  },
+  "Debug profile": {
+    "message": "Debug profile",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:86"]
   },
   "Debug-only opt-in: this provider may use external or Production sign-in, configuration and history. The same online account still shares quota. Changing this setting reloads the provider and can end its active sessions.": {
     "message": "Debug-only opt-in: this provider may use external or Production sign-in, configuration and history. The same online account still shares quota. Changing this setting reloads the provider and can end its active sessions.",
@@ -5300,8 +5375,9 @@
   "Delete permanently": {
     "message": "Delete permanently",
     "locations": [
+      "apps/desktop/src/ipc/methods/storage.ts:94",
       "apps/web/src/components/sidebar/useThreadGroupMenu.ts:247",
-      "apps/web/src/lib/providerHistoryDeletion.ts:97"
+      "apps/web/src/lib/providerHistoryDeletion.ts:109"
     ]
   },
   "Delete permanently…": {
@@ -5505,6 +5581,17 @@
   "Diagnostic details were not recorded for this event.": {
     "message": "Diagnostic details were not recorded for this event.",
     "locations": ["apps/web/src/components/chat/ProviderDiagnosticWorkEntry.tsx:363"]
+  },
+  "Diagnostic logs": {
+    "message": "Diagnostic logs",
+    "locations": [
+      "apps/web/src/components/settings/StorageReview.tsx:66",
+      "apps/web/src/components/settings/StorageSettings.tsx:63"
+    ]
+  },
+  "Diagnostic logs exceed the budget.": {
+    "message": "Diagnostic logs exceed the budget.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:83"]
   },
   "Diagnostics": {
     "message": "Diagnostics",
@@ -5902,6 +5989,14 @@
   "Drag to resize sidebar": {
     "message": "Drag to resize sidebar",
     "locations": ["apps/web/src/components/ui/sidebar.tsx:455"]
+  },
+  "Drop the unused correlation index. Writes may pause briefly.": {
+    "message": "Drop the unused correlation index. Writes may pause briefly.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:82"]
+  },
+  "Duplicate archives": {
+    "message": "Duplicate archives",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:56"]
   },
   "Duplicate chat": {
     "message": "Duplicate chat",
@@ -6446,7 +6541,7 @@
     "message": "Esc",
     "locations": [
       "apps/web/src/components/CommandPalette.tsx:1782",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:331",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:352",
       "apps/web/src/keybindings.ts:206"
     ]
   },
@@ -6464,6 +6559,10 @@
   "Estimated cost (USD)": {
     "message": "Estimated cost (USD)",
     "locations": ["apps/web/src/components/settings/UsageCostSection.tsx:1013"]
+  },
+  "Estimates apply to this batch. SQLite can reuse space without shrinking the database file.": {
+    "message": "Estimates apply to this batch. SQLite can reuse space without shrinking the database file.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:295"]
   },
   "Estimates from recorded usage; may be incomplete.<slot1></slot1>": {
     "message": "Estimates from recorded usage; may be incomplete.<slot1></slot1>",
@@ -7313,6 +7412,10 @@
     "message": "Formal",
     "locations": ["apps/web/src/components/global-dictation/writingStyles.ts:32"]
   },
+  "Free disk space": {
+    "message": "Free disk space",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:113"]
+  },
   "Fri": {
     "message": "Fri",
     "locations": [
@@ -7391,7 +7494,7 @@
     "message": "General",
     "locations": [
       "apps/web/src/components/settings/SettingsPanels.tsx:493",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:96",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:98",
       "apps/web/src/components/settings/settingsSearchIndex.ts:62"
     ]
   },
@@ -7414,7 +7517,7 @@
   "Git": {
     "message": "Git",
     "locations": [
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:179",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:188",
       "apps/web/src/components/settings/SourceControlSettings.tsx:418",
       "apps/web/src/components/settings/settingsSearchIndex.ts:713"
     ]
@@ -7701,7 +7804,7 @@
   },
   "Hide error details": {
     "message": "Hide error details",
-    "locations": ["apps/web/src/routes/__root.tsx:358"]
+    "locations": ["apps/web/src/routes/__root.tsx:360"]
   },
   "Hide failure details": {
     "message": "Hide failure details",
@@ -7953,7 +8056,7 @@
   },
   "Includes nested agent history where supported.": {
     "message": "Includes nested agent history where supported.",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:84"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:96"]
   },
   "Increase visible chat count": {
     "message": "Increase visible chat count",
@@ -8201,7 +8304,7 @@
   },
   "Invalid keybindings configuration": {
     "message": "Invalid keybindings configuration",
-    "locations": ["apps/web/src/routes/__root.tsx:680"]
+    "locations": ["apps/web/src/routes/__root.tsx:682"]
   },
   "Invalid pairing token. Check the token and try again.": {
     "message": "Invalid pairing token. Check the token and try again.",
@@ -8356,17 +8459,17 @@
   },
   "Keybindings configuration reloaded successfully.": {
     "message": "Keybindings configuration reloaded successfully.",
-    "locations": ["apps/web/src/routes/__root.tsx:666"]
+    "locations": ["apps/web/src/routes/__root.tsx:668"]
   },
   "Keybindings updated": {
     "message": "Keybindings updated",
-    "locations": ["apps/web/src/routes/__root.tsx:665"]
+    "locations": ["apps/web/src/routes/__root.tsx:667"]
   },
   "Keyboard": {
     "message": "Keyboard",
     "locations": [
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1400",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:143",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:152",
       "apps/web/src/components/settings/settingsSearchIndex.ts:560"
     ]
   },
@@ -8717,6 +8820,10 @@
     "message": "Local checks",
     "locations": ["apps/web/src/components/Sidebar.tsx:607"]
   },
+  "Local database growing quickly": {
+    "message": "Local database growing quickly",
+    "locations": ["apps/web/src/components/settings/StorageWarning.tsx:40"]
+  },
   "Local environment": {
     "message": "Local environment",
     "locations": ["apps/desktop/src/ipc/methods/window.ts:67"]
@@ -8752,6 +8859,10 @@
     "message": "Local trace file",
     "locations": ["apps/web/src/components/settings/SettingsPanels.logic.ts:42"]
   },
+  "Log budget {size}. Nothing is removed automatically.": {
+    "message": "Log budget {size}. Nothing is removed automatically.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:154"]
+  },
   "Log in": {
     "message": "Log in",
     "locations": [
@@ -8784,6 +8895,13 @@
     "message": "Low",
     "locations": ["apps/web/src/turnConfiguration.ts:86"]
   },
+  "Low disk space on this computer": {
+    "message": "Low disk space on this computer",
+    "locations": [
+      "apps/web/src/components/settings/StorageSettings.tsx:68",
+      "apps/web/src/components/settings/StorageWarning.tsx:38"
+    ]
+  },
   "MCP action could not complete. Check the input, refresh settings, and wait for active work to finish. A lost response may have applied the change.": {
     "message": "MCP action could not complete. Check the input, refresh settings, and wait for active work to finish. A lost response may have applied the change.",
     "locations": ["apps/web/src/components/chat/AxiomMcpControl.tsx:184"]
@@ -8796,7 +8914,7 @@
     "message": "MCP servers",
     "locations": [
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:940",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:165",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:174",
       "apps/web/src/components/settings/settingsSearchIndex.ts:612"
     ]
   },
@@ -9177,9 +9295,21 @@
     "message": "Move group to Trash…",
     "locations": ["apps/web/src/components/sidebar/useThreadGroupMenu.ts:170"]
   },
+  "Move older diagnostic logs to Trash. This may limit troubleshooting.": {
+    "message": "Move older diagnostic logs to Trash. This may limit troubleshooting.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:67"]
+  },
   "Move tab to {group}": {
     "message": "Move tab to {group}",
     "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1187"]
+  },
+  "Move the selected archive to Trash and keep its matching copy.": {
+    "message": "Move the selected archive to Trash and keep its matching copy.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:57"]
+  },
+  "Move these files to the system Trash?": {
+    "message": "Move these files to the system Trash?",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:63"]
   },
   "Move this chat’s local history to AstreaAI on the host device before sending new messages.": {
     "message": "Move this chat’s local history to AstreaAI on the host device before sending new messages.",
@@ -9192,6 +9322,7 @@
   "Move to Trash": {
     "message": "Move to Trash",
     "locations": [
+      "apps/desktop/src/ipc/methods/storage.ts:69",
       "apps/web/src/components/Sidebar.logic.ts:78",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:348",
       "apps/web/src/components/settings/ChatHistorySettings.tsx:459"
@@ -9234,6 +9365,10 @@
   "Move {value0} up": {
     "message": "Move {value0} up",
     "locations": ["apps/web/src/components/settings/ProviderModelsSection.tsx:349"]
+  },
+  "Moving compiled files to Trash may require a rebuild.": {
+    "message": "Moving compiled files to Trash may require a rebuild.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:47"]
   },
   "Moving…": {
     "message": "Moving…",
@@ -9523,7 +9658,8 @@
       "apps/web/src/components/chat/ClaudeDeliveryPriorityPicker.tsx:29",
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:48",
       "apps/web/src/components/chat/ProviderTasks.tsx:245",
-      "apps/web/src/components/chat/ProviderTasks.tsx:327"
+      "apps/web/src/components/chat/ProviderTasks.tsx:327",
+      "apps/web/src/components/settings/StorageReview.tsx:179"
     ]
   },
   "Next attempt in {value0}": {
@@ -9602,7 +9738,7 @@
   },
   "No additional error details are available.": {
     "message": "No additional error details are available.",
-    "locations": ["apps/web/src/routes/__root.tsx:394"]
+    "locations": ["apps/web/src/routes/__root.tsx:396"]
   },
   "No agents reported.": {
     "message": "No agents reported.",
@@ -9620,7 +9756,7 @@
     "locations": [
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:1668",
       "apps/web/src/editorPreferences.ts:217",
-      "apps/web/src/routes/__root.tsx:714"
+      "apps/web/src/routes/__root.tsx:716"
     ]
   },
   "No changes": {
@@ -9732,6 +9868,10 @@
       "apps/web/src/components/chat/ThreadGoalControl.tsx:416",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:441"
     ]
+  },
+  "No maintenance available": {
+    "message": "No maintenance available",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:303"]
   },
   "No matches": {
     "message": "No matches",
@@ -9928,6 +10068,10 @@
     "message": "No usage limit resets are available for this account.",
     "locations": ["apps/web/src/components/ProviderUsageResetButton.tsx:44"]
   },
+  "No verified duplicate archives in this scan.": {
+    "message": "No verified duplicate archives in this scan.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:287"]
+  },
   "No warnings or errors found.": {
     "message": "No warnings or errors found.",
     "locations": ["apps/web/src/components/settings/DiagnosticsSettings.tsx:2747"]
@@ -9939,6 +10083,10 @@
   "No workspace directory is available.": {
     "message": "No workspace directory is available.",
     "locations": ["apps/web/src/components/chat/OpenInPicker.tsx:172"]
+  },
+  "No workspaces found": {
+    "message": "No workspaces found",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:230"]
   },
   "No {value0} chats are running.": {
     "message": "No {value0} chats are running.",
@@ -10028,6 +10176,10 @@
       "apps/web/src/components/settings/UsageCostSection.tsx:320"
     ]
   },
+  "Not scanned": {
+    "message": "Not scanned",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:147"]
+  },
   "Not sent": {
     "message": "Not sent",
     "locations": [
@@ -10083,7 +10235,7 @@
     "locations": [
       "apps/web/src/components/chat/ScheduledFollowupEditor.tsx:943",
       "apps/web/src/components/settings/NotificationsSettingsPanel.tsx:534",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:136",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:145",
       "apps/web/src/components/settings/settingsSearchIndex.ts:528"
     ]
   },
@@ -10304,6 +10456,14 @@
     "message": "Only needed for an external server.",
     "locations": ["apps/web/src/components/settings/providerSettingsPresentation.ts:254"]
   },
+  "Only part of the request completed. Refresh to check what changed.": {
+    "message": "Only part of the request completed. Refresh to check what changed.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:33"]
+  },
+  "Only the local desktop profile is shown. Remote servers are unaffected.": {
+    "message": "Only the local desktop profile is shown. Remote servers are unaffected.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:203"]
+  },
   "Only the owner can manage pairing and paired devices.": {
     "message": "Only the owner can manage pairing and paired devices.",
     "locations": ["apps/web/src/components/settings/ConnectionsSettings.tsx:2418"]
@@ -10422,7 +10582,7 @@
     "locations": [
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1443",
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1457",
-      "apps/web/src/routes/__root.tsx:686"
+      "apps/web/src/routes/__root.tsx:688"
     ]
   },
   "Open logs folder": {
@@ -10480,6 +10640,10 @@
   "Open the copy from the chat list. Do not duplicate it again.": {
     "message": "Open the copy from the chat list. Do not duplicate it again.",
     "locations": ["apps/web/src/hooks/useThreadActions.ts:207"]
+  },
+  "Open the desktop app to review local storage.": {
+    "message": "Open the desktop app to review local storage.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:194"]
   },
   "Open the plan panel automatically": {
     "message": "Open the plan panel automatically",
@@ -10761,6 +10925,7 @@
     "locations": [
       "apps/web/src/components/chat/PdfControls.tsx:162",
       "apps/web/src/components/chat/PdfSheet.tsx:253",
+      "apps/web/src/components/settings/StorageReview.tsx:171",
       "apps/web/src/components/visualizations/VisualizationPrivateText.tsx:44"
     ]
   },
@@ -10878,6 +11043,10 @@
   "Partial read": {
     "message": "Partial read",
     "locations": ["apps/web/src/components/settings/DiagnosticsSettings.tsx:1862"]
+  },
+  "Partial scan": {
+    "message": "Partial scan",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:240"]
   },
   "Partial search results · interrupted by a new message": {
     "message": "Partial search results · interrupted by a new message",
@@ -11017,6 +11186,14 @@
   "Permanently delete group \"{title}\" and its {count, plural, one {# chat} other {# chats}}? This cannot be undone.": {
     "message": "Permanently delete group \"{title}\" and its {count, plural, one {# chat} other {# chats}}? This cannot be undone.",
     "locations": ["apps/web/src/lib/deleteThreadGroupForever.ts:95"]
+  },
+  "Permanently delete the reviewed progress records from this retired daemon? This cannot be undone.": {
+    "message": "Permanently delete the reviewed progress records from this retired daemon? This cannot be undone.",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:79"]
+  },
+  "Permanently remove only eligible retired records from this batch.": {
+    "message": "Permanently remove only eligible retired records from this batch.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:102"]
   },
   "Permission duration": {
     "message": "Permission duration",
@@ -11175,7 +11352,7 @@
     "message": "Plugins",
     "locations": [
       "apps/web/src/components/settings/RenderPluginSettings.tsx:195",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:112",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:114",
       "apps/web/src/components/settings/settingsSearchIndex.ts:371",
       "apps/web/src/components/settings/settingsSearchIndex.ts:409"
     ]
@@ -11301,7 +11478,8 @@
       "apps/web/src/components/chat/ComposerPrimaryActions.tsx:195",
       "apps/web/src/components/chat/ProviderTasks.tsx:233",
       "apps/web/src/components/chat/ProviderTasks.tsx:316",
-      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:163"
+      "apps/web/src/components/chat/ScheduledFollowupNotices.tsx:163",
+      "apps/web/src/components/settings/StorageReview.tsx:168"
     ]
   },
   "Previous details page": {
@@ -11430,7 +11608,15 @@
   },
   "Production": {
     "message": "Production",
-    "locations": ["apps/web/src/components/settings/DataProfileSettings.tsx:21"]
+    "locations": [
+      "apps/web/src/components/settings/DataProfileSettings.tsx:21",
+      "apps/web/src/components/settings/StorageReview.tsx:334",
+      "apps/web/src/components/settings/StorageSettings.tsx:97"
+    ]
+  },
+  "Production profile": {
+    "message": "Production profile",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:87"]
   },
   "Production server": {
     "message": "Production server",
@@ -11605,11 +11791,11 @@
   },
   "Provider history could not be verified. Only the Cafe copy will be deleted.": {
     "message": "Provider history could not be verified. Only the Cafe copy will be deleted.",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:49"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:61"]
   },
   "Provider history deleted": {
     "message": "Provider history deleted",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:120"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:132"]
   },
   "Provider ingest lag": {
     "message": "Provider ingest lag",
@@ -11766,6 +11952,10 @@
       "apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts:236",
       "apps/web/src/components/ProviderUpdateLaunchNotification.logic.ts:274"
     ]
+  },
+  "Prune retired journal records": {
+    "message": "Prune retired journal records",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:101"]
   },
   "Public evidence details": {
     "message": "Public evidence details",
@@ -11951,6 +12141,10 @@
     "message": "Recent chats in the sidebar",
     "locations": ["apps/web/src/components/sidebar/ProjectChatHistory.tsx:391"]
   },
+  "Recently deleted": {
+    "message": "Recently deleted",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:32"]
+  },
   "Reconnect": {
     "message": "Reconnect",
     "locations": ["apps/web/src/components/settings/SavedEnvironmentsSettings.tsx:403"]
@@ -12123,6 +12317,7 @@
     "locations": [
       "apps/web/src/components/OnboardingScreen.tsx:646",
       "apps/web/src/components/chat/AxiomMcpControl.tsx:170",
+      "apps/web/src/components/settings/StorageSettings.tsx:212",
       "apps/web/src/components/sidebar/ProjectChatHistory.tsx:212",
       "apps/web/src/components/sidebar/SidebarDevBadge.tsx:120"
     ]
@@ -12265,7 +12460,7 @@
     "message": "Reload app",
     "locations": [
       "apps/web/src/components/auth/PairingRouteSurface.tsx:281",
-      "apps/web/src/routes/__root.tsx:348"
+      "apps/web/src/routes/__root.tsx:350"
     ]
   },
   "Remote HTTP": {
@@ -12314,7 +12509,7 @@
     "message": "Remote access",
     "locations": [
       "apps/web/src/components/settings/ConnectionsSettings.tsx:2202",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:193",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:202",
       "apps/web/src/components/settings/settingsSearchIndex.ts:744"
     ]
   },
@@ -12446,6 +12641,10 @@
     "message": "Remove the suspended plugin {id} before installing this version.",
     "locations": ["apps/web/src/components/settings/BehaviorPluginSettings.tsx:293"]
   },
+  "Remove the unused event correlation index? Database writes may pause.": {
+    "message": "Remove the unused event correlation index? Database writes may pause.",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:74"]
+  },
   "Remove this damaged plugin and import a fresh copy.": {
     "message": "Remove this damaged plugin and import a fresh copy.",
     "locations": ["apps/web/src/components/settings/BehaviorPluginSettings.tsx:563"]
@@ -12453,6 +12652,10 @@
   "Remove this secret?\nMessages that already reference it will no longer resolve to its value.": {
     "message": "Remove this secret?\nMessages that already reference it will no longer resolve to its value.",
     "locations": ["apps/web/src/components/ThreadSecretsDialog.tsx:235"]
+  },
+  "Remove unused index": {
+    "message": "Remove unused index",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:81"]
   },
   "Remove variable": {
     "message": "Remove variable",
@@ -12911,6 +13114,10 @@
     "message": "Resume this conversation before running /compact.",
     "locations": ["apps/web/src/components/ChatView.tsx:7281"]
   },
+  "Retained": {
+    "message": "Retained",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:36"]
+  },
   "Retry": {
     "message": "Retry",
     "locations": [
@@ -13016,6 +13223,10 @@
       "apps/web/src/components/chat/MessagesTimeline.tsx:2957"
     ]
   },
+  "Review": {
+    "message": "Review",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:220"]
+  },
   "Review & enable": {
     "message": "Review & enable",
     "locations": ["apps/web/src/components/chat/ScheduledFollowups.tsx:413"]
@@ -13035,6 +13246,10 @@
   "Review local history": {
     "message": "Review local history",
     "locations": ["apps/web/src/components/chat/AstreaMigrationReview.tsx:161"]
+  },
+  "Review local storage in Settings.": {
+    "message": "Review local storage in Settings.",
+    "locations": ["apps/web/src/components/settings/StorageWarning.tsx:42"]
   },
   "Review plugin": {
     "message": "Review plugin",
@@ -13482,7 +13697,7 @@
   },
   "Saving your progress before Cafe Code takes a nap.": {
     "message": "Saving your progress before Cafe Code takes a nap.",
-    "locations": ["apps/web/src/routes/__root.tsx:307"]
+    "locations": ["apps/web/src/routes/__root.tsx:309"]
   },
   "Saving…": {
     "message": "Saving…",
@@ -13509,6 +13724,10 @@
     "message": "Scan a QR code or paste an invitation link to add another Cafe host.",
     "locations": ["apps/web/src/components/settings/AndroidRelayConnectionSettings.tsx:176"]
   },
+  "Scan files": {
+    "message": "Scan files",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:227"]
+  },
   "Scan the QR code or paste a relay invitation link from Cafe on your computer.": {
     "message": "Scan the QR code or paste a relay invitation link from Cafe on your computer.",
     "locations": ["apps/web/src/environments/relay/entry.tsx:889"]
@@ -13520,6 +13739,14 @@
   "Scan this QR code with your authenticator app, then enter its six-digit code.": {
     "message": "Scan this QR code with your authenticator app, then enter its six-digit code.",
     "locations": ["apps/web/src/components/settings/TwoFactorManagementRow.tsx:205"]
+  },
+  "Scan to review workspaces, files and database maintenance. Comparing archives takes longer.": {
+    "message": "Scan to review workspaces, files and database maintenance. Comparing archives takes longer.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:242"]
+  },
+  "Scan with duplicate checks": {
+    "message": "Scan with duplicate checks",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:238"]
   },
   "Schedule a check-in or a repeating task for this chat.": {
     "message": "Schedule a check-in or a repeating task for this chat.",
@@ -13729,7 +13956,7 @@
   },
   "See ya later...": {
     "message": "See ya later...",
-    "locations": ["apps/web/src/routes/__root.tsx:301"]
+    "locations": ["apps/web/src/routes/__root.tsx:303"]
   },
   "Select": {
     "message": "Select",
@@ -14076,7 +14303,7 @@
   },
   "Shared or unverified provider sessions will be kept.": {
     "message": "Shared or unverified provider sessions will be kept.",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:68"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:80"]
   },
   "Shell command": {
     "message": "Shell command",
@@ -14157,7 +14384,7 @@
   },
   "Show error details": {
     "message": "Show error details",
-    "locations": ["apps/web/src/routes/__root.tsx:355"]
+    "locations": ["apps/web/src/routes/__root.tsx:357"]
   },
   "Show failure details": {
     "message": "Show failure details",
@@ -14177,6 +14404,10 @@
   "Show fewer models": {
     "message": "Show fewer models",
     "locations": ["apps/web/src/components/settings/UsageCostSection.tsx:1157"]
+  },
+  "Show folder": {
+    "message": "Show folder",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:254"]
   },
   "Show full error": {
     "message": "Show full error",
@@ -14609,7 +14840,7 @@
   },
   "Some provider history may remain": {
     "message": "Some provider history may remain",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:119"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:131"]
   },
   "Some trace files couldn''t be read: {value0}": {
     "message": "Some trace files couldn''t be read: {value0}",
@@ -14621,7 +14852,7 @@
   },
   "Something went wrong.": {
     "message": "Something went wrong.",
-    "locations": ["apps/web/src/routes/__root.tsx:339"]
+    "locations": ["apps/web/src/routes/__root.tsx:341"]
   },
   "Soon": {
     "message": "Soon",
@@ -14670,6 +14901,10 @@
   "Space": {
     "message": "Space",
     "locations": ["apps/web/src/keybindings.ts:204"]
+  },
+  "Space becomes reusable inside the database. The file may stay the same size.": {
+    "message": "Space becomes reusable inside the database. The file may stay the same size.",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:90"]
   },
   "Span": {
     "message": "Span",
@@ -14732,6 +14967,21 @@
   "Standalone chats": {
     "message": "Standalone chats",
     "locations": ["apps/web/src/components/Sidebar.tsx:1534"]
+  },
+  "Standalone workspace files will be kept. Review them in Settings → Storage on the host computer.": {
+    "message": "Standalone workspace files will be kept. Review them in Settings → Storage on the host computer.",
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:31"]
+  },
+  "Standalone workspaces": {
+    "message": "Standalone workspaces",
+    "locations": [
+      "apps/web/src/components/settings/StorageReview.tsx:226",
+      "apps/web/src/components/settings/StorageSettings.tsx:61"
+    ]
+  },
+  "Standalone workspaces grew by {size} in the past week.": {
+    "message": "Standalone workspaces grew by {size} in the past week.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:77"]
   },
   "Standard": {
     "message": "Standard",
@@ -14989,6 +15239,26 @@
   "Stops this computer and its screen from sleeping.": {
     "message": "Stops this computer and its screen from sleeping.",
     "locations": ["apps/web/src/components/settings/SettingsPanels.tsx:1168"]
+  },
+  "Storage": {
+    "message": "Storage",
+    "locations": [
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:138",
+      "apps/web/src/components/settings/StorageSettings.tsx:189",
+      "apps/web/src/components/settings/StorageWarning.tsx:44"
+    ]
+  },
+  "Storage is busy. Refresh when work has stopped.": {
+    "message": "Storage is busy. Refresh when work has stopped.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:40"]
+  },
+  "Store repeated correlation IDs once without losing event data.": {
+    "message": "Store repeated correlation IDs once without losing event data.",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:92"]
+  },
+  "Store repeated event IDs once? Use this version or newer to replay compacted history.": {
+    "message": "Store repeated event IDs once? Use this version or newer to replay compacted history.",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:76"]
   },
   "Stored only on the server; never shown again.": {
     "message": "Stored only on the server; never shown again.",
@@ -15818,6 +16088,10 @@
     "message": "The saved server changed during certificate review. Review its current address before reconnecting.",
     "locations": ["apps/web/src/environments/runtime/service.ts:2298"]
   },
+  "The scan was incomplete. Some sizes or review options may be missing.": {
+    "message": "The scan was incomplete. Some sizes or review options may be missing.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:85"]
+  },
   "The secret could not be copied. Try again.": {
     "message": "The secret could not be copied. Try again.",
     "locations": ["apps/web/src/components/ThreadSecretsDialog.tsx:226"]
@@ -16118,7 +16392,7 @@
   },
   "This can also erase remote history.": {
     "message": "This can also erase remote history.",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:82"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:94"]
   },
   "This cannot be undone.": {
     "message": "This cannot be undone.",
@@ -16175,6 +16449,10 @@
   "This connection is inactive.": {
     "message": "This connection is inactive.",
     "locations": ["apps/web/src/components/chat/ConnectionStatusIndicator.tsx:263"]
+  },
+  "This copy will be kept": {
+    "message": "This copy will be kept",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:67"]
   },
   "This data profile is already in use, unavailable or unsafe. No other profile was selected and automatic restart has stopped. Close the other Cafe Code instance using this profile, or check permissions, free space and startup recovery files. After resolving the problem, quit and reopen this Cafe Code instance. Do not delete ownership files to bypass this refusal.": {
     "message": "This data profile is already in use, unavailable or unsafe. No other profile was selected and automatic restart has stopped. Close the other Cafe Code instance using this profile, or check permissions, free space and startup recovery files. After resolving the problem, quit and reopen this Cafe Code instance. Do not delete ownership files to bypass this refusal.",
@@ -16392,6 +16670,10 @@
   "This resets Codex’s temporary computer session. Your chat and app permissions stay the same.": {
     "message": "This resets Codex’s temporary computer session. Your chat and app permissions stay the same.",
     "locations": ["apps/web/src/components/chat/ComputerUseControl.tsx:174"]
+  },
+  "This review has expired. Refresh to check again.": {
+    "message": "This review has expired. Refresh to check again.",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:19"]
   },
   "This revision cannot replace the installed copy.": {
     "message": "This revision cannot replace the installed copy.",
@@ -16807,7 +17089,7 @@
   },
   "Try again": {
     "message": "Try again",
-    "locations": ["apps/web/src/routes/__root.tsx:345"]
+    "locations": ["apps/web/src/routes/__root.tsx:347"]
   },
   "Try again from the update button.": {
     "message": "Try again from the update button.",
@@ -16962,7 +17244,7 @@
     "message": "Unable to open keybindings file",
     "locations": [
       "apps/web/src/components/settings/KeybindingsSettings.tsx:1306",
-      "apps/web/src/routes/__root.tsx:705"
+      "apps/web/src/routes/__root.tsx:707"
     ]
   },
   "Unable to open link.": {
@@ -17063,6 +17345,8 @@
       "apps/web/src/components/settings/DataProfileSettings.tsx:46",
       "apps/web/src/components/settings/DiagnosticsSettings.tsx:2284",
       "apps/web/src/components/settings/DictationSettings.tsx:233",
+      "apps/web/src/components/settings/StorageSettings.tsx:117",
+      "apps/web/src/components/settings/StorageSettings.tsx:148",
       "apps/web/src/components/settings/providerStatus.ts:172"
     ]
   },
@@ -17111,6 +17395,7 @@
     "message": "Unknown",
     "locations": [
       "apps/web/src/components/ThreadMetadataDialog.tsx:210",
+      "apps/web/src/components/settings/StorageReview.tsx:38",
       "apps/web/src/components/settings/diagnosticsRuntimeViewModel.ts:42"
     ]
   },
@@ -17128,7 +17413,7 @@
   },
   "Unknown error opening file.": {
     "message": "Unknown error opening file.",
-    "locations": ["apps/web/src/routes/__root.tsx:721"]
+    "locations": ["apps/web/src/routes/__root.tsx:723"]
   },
   "Unknown error removing project.": {
     "message": "Unknown error removing project.",
@@ -17505,7 +17790,7 @@
       "apps/web/src/components/chat/ContextWindowDetails.tsx:118",
       "apps/web/src/components/chat/ContextWindowMeter.tsx:169",
       "apps/web/src/components/chat/ContextWindowMeter.tsx:75",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:205",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:214",
       "apps/web/src/components/settings/UsageStatsPanel.tsx:337",
       "apps/web/src/components/settings/settingsSearchIndex.ts:850"
     ]
@@ -17899,7 +18184,7 @@
     "message": "Voice",
     "locations": [
       "apps/web/src/components/settings/DictationSettings.tsx:515",
-      "apps/web/src/components/settings/SettingsSidebarNav.tsx:172",
+      "apps/web/src/components/settings/SettingsSidebarNav.tsx:181",
       "apps/web/src/components/settings/settingsSearchIndex.ts:672"
     ]
   },
@@ -18036,6 +18321,10 @@
   "Waiting for sign-in": {
     "message": "Waiting for sign-in",
     "locations": ["apps/web/src/components/settings/GlobalMcpSettings.tsx:248"]
+  },
+  "Waiting for the desktop app…": {
+    "message": "Waiting for the desktop app…",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:261"]
   },
   "Waiting for the local backend.": {
     "message": "Waiting for the local backend.",
@@ -18320,6 +18609,10 @@
   "Write custom instructions applied to sessions on this server…": {
     "message": "Write custom instructions applied to sessions on this server…",
     "locations": ["apps/web/src/components/settings/AgentsSettings.tsx:520"]
+  },
+  "Write-ahead log": {
+    "message": "Write-ahead log",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:60"]
   },
   "Writes chat titles and branch names.": {
     "message": "Writes chat titles and branch names.",
@@ -18929,7 +19222,7 @@
   "settings nav group\u0004Agents": {
     "message": "Agents",
     "context": "settings nav group",
-    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:152"]
+    "locations": ["apps/web/src/components/settings/SettingsSidebarNav.tsx:161"]
   },
   "settings search keywords\u00042FA, TOTP, authenticator, MFA": {
     "message": "2FA, TOTP, authenticator, MFA",
@@ -19533,6 +19826,10 @@
     "message": "{count, plural, one {# hidden project} other {# hidden projects}}{hasSummary, select, yes {, {summary}} other {}}",
     "locations": ["apps/web/src/components/sidebar/SidebarHiddenProjectsToggle.tsx:43"]
   },
+  "{count, plural, one {# item in this batch} other {# items in this batch}}": {
+    "message": "{count, plural, one {# item in this batch} other {# items in this batch}}",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:125"]
+  },
   "{count, plural, one {# message queued} other {# messages queued}}": {
     "message": "{count, plural, one {# message queued} other {# messages queued}}",
     "locations": ["apps/web/src/components/chat/ChatComposer.tsx:519"]
@@ -19668,6 +19965,10 @@
     "message": "{count} failed",
     "locations": ["apps/web/src/components/Sidebar.logic.ts:586"]
   },
+  "{count} files · {bytes} bytes": {
+    "message": "{count} files · {bytes} bytes",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:65"]
+  },
   "{count} more": {
     "message": "{count} more",
     "locations": ["apps/web/src/components/sidebar/SidebarThreadOverflowToggle.tsx:46"]
@@ -19700,6 +20001,10 @@
     "message": "{count} questions skipped via MCP.",
     "locations": ["apps/web/src/components/chat/MessagesTimeline.tsx:2254"]
   },
+  "{count} records selected": {
+    "message": "{count} records selected",
+    "locations": ["apps/desktop/src/ipc/methods/storage.ts:89"]
+  },
   "{count} running background work": {
     "message": "{count} running background work",
     "locations": ["apps/web/src/components/Sidebar.logic.ts:580"]
@@ -19730,6 +20035,10 @@
   "{count} {count, plural, one {attachment} other {attachments}} could not be restored after reconnecting. Remove this retry and resend the missing {count, plural, one {attachment} other {attachments}}.": {
     "message": "{count} {count, plural, one {attachment} other {attachments}} could not be restored after reconnecting. Remove this retry and resend the missing {count, plural, one {attachment} other {attachments}}.",
     "locations": ["apps/web/src/components/chat/queuedFollowUpFeedback.ts:40"]
+  },
+  "{count} · about {size} reusable": {
+    "message": "{count} · about {size} reusable",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:132"]
   },
   "{current} of {total}": {
     "message": "{current} of {total}",
@@ -19764,6 +20073,10 @@
       "apps/web/src/components/chat/modelQuotaSummary.ts:117",
       "apps/web/src/lib/claudeSessionQuota.ts:237"
     ]
+  },
+  "{free} of {total}": {
+    "message": "{free} of {total}",
+    "locations": ["apps/web/src/components/settings/StorageSettings.tsx:119"]
   },
   "{hasHours, select, yes {{hours}h{hasMinutes, select, yes { {minutes}m} other {}}} other {{hasMinutes, select, yes {{minutes}m{hasSeconds, select, yes { {seconds}s} other {}}} other {{seconds}s}}}} generating": {
     "message": "{hasHours, select, yes {{hours}h{hasMinutes, select, yes { {minutes}m} other {}}} other {{hasMinutes, select, yes {{minutes}m{hasSeconds, select, yes { {seconds}s} other {}}} other {{seconds}s}}}} generating",
@@ -19900,7 +20213,7 @@
   },
   "{name} · {count, plural, one {# session} other {# sessions}}": {
     "message": "{name} · {count, plural, one {# session} other {# sessions}}",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:75"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:87"]
   },
   "{origin}\n\nApprove only if this is your server. Compare this SHA-256 fingerprint with the certificate on the server:\n\n{fingerprint}\n\nValid until {validUntil}. Approval is saved only in Cafe Code for this address, port, and certificate. No sign-in credential has been sent.": {
     "message": "{origin}\n\nApprove only if this is your server. Compare this SHA-256 fingerprint with the certificate on the server:\n\n{fingerprint}\n\nValid until {validUntil}. Approval is saved only in Cafe Code for this address, port, and certificate. No sign-in credential has been sent.",
@@ -20030,7 +20343,7 @@
   },
   "{removed} removed · {retained} kept · {unconfirmed} unconfirmed": {
     "message": "{removed} removed · {retained} kept · {unconfirmed} unconfirmed",
-    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:122"]
+    "locations": ["apps/web/src/lib/providerHistoryDeletion.ts:134"]
   },
   "{role, select, owner {Owner link} other {Client link}}": {
     "message": "{role, select, owner {Owner link} other {Client link}}",
@@ -20056,6 +20369,10 @@
   "{size} MB": {
     "message": "{size} MB",
     "locations": ["apps/web/src/components/chat/MarkdownVideo.tsx:108"]
+  },
+  "{size} · {count, plural, one {# file} other {# files}}": {
+    "message": "{size} · {count, plural, one {# file} other {# files}}",
+    "locations": ["apps/web/src/components/settings/StorageReview.tsx:113"]
   },
   "{source, select, submitted {Settings Cafe submitted for this accepted turn.} other {Settings of the existing session that accepted this input.}} Provider defaults may be inherited; this is not independent execution or billing confirmation.{nativeFast, select, yes { Fast mode uses the native session routing captured for this turn.} other {}}": {
     "message": "{source, select, submitted {Settings Cafe submitted for this accepted turn.} other {Settings of the existing session that accepted this input.}} Provider defaults may be inherited; this is not independent execution or billing confirmation.{nativeFast, select, yes { Fast mode uses the native session routing captured for this turn.} other {}}",
@@ -20718,6 +21035,6 @@
   },
   "💙": {
     "message": "💙",
-    "locations": ["apps/web/src/routes/__root.tsx:303"]
+    "locations": ["apps/web/src/routes/__root.tsx:305"]
   }
 }

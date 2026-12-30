@@ -33,6 +33,7 @@ import * as Layer from "effect/Layer";
 
 import { ServerConfig } from "../../config.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
+import { makeDiagnosticLogBudget } from "./diagnosticLogBudget.ts";
 
 export interface ProviderEventLoggersShape {
   readonly native: EventNdjsonLogger | undefined;
@@ -70,17 +71,25 @@ export const NoOpProviderEventLoggers: ProviderEventLoggersShape = {
 export const ProviderEventLoggersLive = Layer.effect(
   ProviderEventLoggers,
   Effect.gen(function* () {
-    const { providerEventLogPath, providerDaemonId } = yield* ServerConfig;
+    const { providerEventLogPath, providerDaemonId, logsDir } = yield* ServerConfig;
+    // Scope the allowance to this exact backend profile and logger pair. Other
+    // processes are reflected by the next sample, never by a process-global map.
+    const budget = makeDiagnosticLogBudget(logsDir);
     const globalThreadSegment =
       providerDaemonId !== undefined ? `_global-${providerDaemonId}` : undefined;
     const native = yield* makeEventNdjsonLogger(providerEventLogPath, {
+      budget,
       stream: "native",
       ...(globalThreadSegment !== undefined ? { globalThreadSegment } : {}),
     });
     const canonical = yield* makeEventNdjsonLogger(providerEventLogPath, {
+      budget,
       stream: "canonical",
       ...(globalThreadSegment !== undefined ? { globalThreadSegment } : {}),
     });
+    yield* Effect.forkScoped(
+      Effect.forever(Effect.andThen(budget.refresh, Effect.sleep("1 minute"))),
+    );
     return {
       native,
       canonical,

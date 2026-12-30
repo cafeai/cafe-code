@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import * as DesktopIpc from "./DesktopIpc.ts";
+import { getStorageOverview, applyStorageAction } from "./methods/storage.ts";
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
 import {
   getDeviceKeybindings,
@@ -74,6 +75,8 @@ export const installDesktopIpcHandlers = Effect.gen(function* () {
   yield* ipc.handle(getDebugEndpointState);
   yield* ipc.handle(publishDebugSnapshot);
 
+  yield* ipc.handle(getStorageOverview);
+  yield* ipc.handle(applyStorageAction);
   yield* ipc.handle(getClientSettings);
   yield* ipc.handle(setClientSettings);
   yield* ipc.handle(getMachineSettings);

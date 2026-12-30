@@ -1830,6 +1830,17 @@ const makeWsRpcLayer = (
               "rpc.aggregate": "orchestration",
             },
           ),
+        [ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace]: ({
+          expectedDeletionId,
+          ...input
+        }) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace,
+            hardDeleteThread(
+              expectedDeletionId === null ? input : { ...input, expectedDeletionId },
+            ),
+            { "rpc.aggregate": "orchestration" },
+          ),
         [ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal]: (input) =>
           observeRpcEffect(
             ORCHESTRATION_WS_METHODS.repairAssistantMessageFromProviderJournal,

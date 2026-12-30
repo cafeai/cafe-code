@@ -68,6 +68,7 @@ export const ORCHESTRATION_WS_METHODS = {
   previewThreadDeletion: "orchestration.previewThreadDeletion",
   hardDeleteThread: "orchestration.hardDeleteThread",
   hardDeleteReviewedThread: "orchestration.hardDeleteReviewedThread",
+  hardDeleteThreadKeepingWorkspace: "orchestration.hardDeleteThreadKeepingWorkspace",
   astreaDraft: "orchestration.astreaDraft",
   astreaMigration: "orchestration.astreaMigration",
   setFollowUpEditHold: "orchestration.setFollowUpEditHold",
@@ -3358,6 +3359,17 @@ export const OrchestrationRpcSchemas = {
   },
   hardDeleteReviewedThread: {
     input: Schema.Struct({ ...ThreadHardDeleteInput.fields, expectedDeletionId: CommandId }),
+    output: ThreadHardDeleteResult,
+  },
+  // A legacy server may silently strip extra flags from ordinary purge
+  // requests and recursively delete working files. Use a dedicated wire
+  // method and require clients to send the reviewed group incarnation, or
+  // explicitly null for purges without a group incarnation.
+  hardDeleteThreadKeepingWorkspace: {
+    input: Schema.Struct({
+      ...ThreadHardDeleteInput.fields,
+      expectedDeletionId: Schema.NullOr(CommandId),
+    }),
     output: ThreadHardDeleteResult,
   },
   astreaDraft: {

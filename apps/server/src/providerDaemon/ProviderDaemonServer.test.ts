@@ -679,6 +679,55 @@ const lateCompletion = (threadId: string): ProviderRuntimeEvent => ({
 
 describe("ProviderDaemonServer", () => {
   it.effect.skipIf(process.platform === "win32")(
+    "publishes the exact journal cursor only after clean profiled shutdown",
+    () => {
+      const journaled = Deferred.makeUnsafe<void>();
+      const service: ProviderServiceShape = {
+        ...mockProviderService,
+        streamEvents: Stream.make(makeDaemonRecord(1).event).pipe(Stream.concat(Stream.never)),
+      };
+      return Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const daemonId = "abcd1234abcd1234";
+        const owner = `provider-daemon:${daemonId}`;
+        const daemon = yield* startRetirementDaemon({
+          daemonId,
+          onRuntimeEventJournaled: () => {
+            Deferred.doneUnsafe(journaled, Effect.void);
+          },
+        });
+        yield* Deferred.await(journaled);
+        const receipt = () => sql<{ retired_at: string | null; last_cursor: number }>`
+          SELECT retired_at, last_cursor FROM storage_journal_retirements WHERE owner_key = ${owner}`;
+        assert.deepEqual(yield* receipt(), [{ retired_at: null, last_cursor: 0 }]);
+        const healthReply = yield* retirementHttp(
+          daemon.port,
+          PROVIDER_DAEMON_HEALTH_PATH,
+          TEST_TOKEN,
+        );
+        const health = decodeProviderDaemonHealth(decodeProviderJsonString(healthReply.text));
+        assert.isAbove(health.eventCursor, 0);
+        const accepted = yield* retirementHttp(
+          daemon.port,
+          PROVIDER_DAEMON_RETIRE_PATH,
+          TEST_TOKEN,
+          encodeProviderJsonString(retirementRequestFromHealth(health)),
+        );
+        assert.equal(accepted.status, 200);
+        yield* Fiber.join(daemon.fiber);
+        const [closed] = yield* receipt();
+        assert.equal(closed?.last_cursor, health.eventCursor);
+        assert.isString(closed?.retired_at);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.merge(makeProviderDaemonServerTestLayer(service), retirementProfileLayer),
+        ),
+      );
+    },
+  );
+
+  it.effect.skipIf(process.platform === "win32")(
     "retires only the exact root-authenticated profiled owner after its finite reply",
     () =>
       Effect.gen(function* () {

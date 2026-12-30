@@ -726,14 +726,14 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
         transport.request((client) =>
           client[ORCHESTRATION_WS_METHODS.previewThreadDeletion](input),
         ),
+      // Never fall back to a purge RPC on a host that predates workspace
+      // retention. Even local-only deletion on such hosts can erase files.
       hardDeleteThread: (input) =>
         transport.request((client) =>
-          input.expectedDeletionId !== undefined
-            ? client[ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]({
-                ...input,
-                expectedDeletionId: input.expectedDeletionId,
-              })
-            : client[ORCHESTRATION_WS_METHODS.hardDeleteThread](input),
+          client[ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace]({
+            ...input,
+            expectedDeletionId: input.expectedDeletionId ?? null,
+          }),
         ),
       astreaDraft: (input) =>
         transport.request((client) => client[ORCHESTRATION_WS_METHODS.astreaDraft](input)),

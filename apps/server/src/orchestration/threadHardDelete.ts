@@ -23,7 +23,6 @@ import {
   type ThreadHardDeleteFence,
 } from "./Services/OrchestrationEngine.ts";
 import { purgeOwnedThreadGroups } from "../persistence/threadOrganization.ts";
-import { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
 
 const GENERIC_FILE_ATTACHMENT_ARTIFACT_PATTERN = /\.(?:bin$|metadata\.|provider[.-])/u;
 
@@ -463,7 +462,11 @@ export const hardDeleteThreadLocalData = Effect.fn("hardDeleteThreadLocalData")(
       }),
   });
   yield* deleteThreadAttachments(input.threadId);
-  const standaloneWorkspaces = yield* makeStandaloneWorkspaceStore;
-  yield* standaloneWorkspaces.remove(input.threadId);
+  // A conversation purge grants no authority over working files. Standalone
+  // directories can contain the only copy of a deliverable, including files
+  // created after the user reviewed the chat or by another native fork. Keep
+  // the ownership rows and paths intact even for the final owner and on retry.
+  // The tombstone above bars further session access through this thread while
+  // the host's Storage view can still identify the retained directory.
   return yield* orchestrationEngine.purgeHardDeletedThread(input);
 });

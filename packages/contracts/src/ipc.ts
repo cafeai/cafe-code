@@ -1,4 +1,10 @@
 import type {
+  StorageAction,
+  StorageActionResult,
+  StorageOverview,
+  StorageRequest,
+} from "./storage.ts";
+import type {
   ProviderTaskControlInput,
   ProviderTaskControlResult,
 } from "./providerTaskControls.ts";
@@ -505,6 +511,8 @@ export interface GlobalDictationActionResult {
 }
 
 export interface DesktopBridge extends VisualizationDesktopBridge {
+  getStorageOverview?: (input: StorageRequest) => Promise<StorageOverview | null>;
+  applyStorageAction?: (input: StorageAction) => Promise<StorageActionResult>;
   /** Main-owned finite presentation data, not a settings-write capability. */
   readonly systemUiLocale?: "en" | "ja" | "ko";
   readonly initialUiLocale?: "en" | "ja" | "ko";

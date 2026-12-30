@@ -184,6 +184,10 @@
       "types": "./src/sourceControl.ts",
       "import": "./src/sourceControl.ts"
     },
+    "./standaloneFilesystemIdentity": {
+      "types": "./src/standaloneFilesystemIdentity.ts",
+      "import": "./src/standaloneFilesystemIdentity.ts"
+    },
     "./logging": {
       "types": "./src/logging.ts",
       "import": "./src/logging.ts"

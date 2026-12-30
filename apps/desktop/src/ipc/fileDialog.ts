@@ -7,7 +7,7 @@ const pendingDialogs = new WeakSet<object>();
 
 export async function withFileDialog<T>(
   event: DesktopIpcInvokeEvent,
-  run: (owner: Electron.BrowserWindow, isCurrent: () => boolean) => Promise<T>,
+  run: (owner: Electron.BrowserWindow, isCurrent: () => boolean, signal: AbortSignal) => Promise<T>,
 ): Promise<T | "cancelled" | "failed"> {
   let owner: Electron.BrowserWindow | null = null;
   let ownsSlot = false;
@@ -41,24 +41,27 @@ export async function withFileDialog<T>(
       processId: frame.processId,
       routingId: frame.routingId,
     };
-    let revoked = false;
+    const document = new AbortController();
     const onNavigation = (
       details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>,
     ) => {
-      if (details.isMainFrame) revoked = true;
+      if (details.isMainFrame) document.abort();
     };
     const onRendererExit = () => {
-      revoked = true;
+      document.abort();
     };
     contents.on("did-start-navigation", onNavigation);
     releaseDocumentListeners = () => {
       contents.removeListener("did-start-navigation", onNavigation);
       contents.removeListener("render-process-gone", onRendererExit);
+      contents.removeListener("destroyed", onRendererExit);
     };
     contents.on("render-process-gone", onRendererExit);
+    contents.on("destroyed", onRendererExit);
     const isCurrent = () => {
       try {
-        if (revoked || requestingOwner.isDestroyed() || contents.isDestroyed()) return false;
+        if (document.signal.aborted || requestingOwner.isDestroyed() || contents.isDestroyed())
+          return false;
         const main = contents.mainFrame;
         return (
           contents === sender &&
@@ -78,7 +81,7 @@ export async function withFileDialog<T>(
     // frame wrapper. Navigation-start revocation supplements native frame
     // identity/URL checks so a new document never adopts this old picker.
     if (!isCurrent()) return "cancelled";
-    return await run(requestingOwner, isCurrent);
+    return await run(requestingOwner, isCurrent, document.signal);
   } catch {
     // Native errors can include private paths. Cancellation/failure are
     // deliberately finite results; the renderer supplies fixed feedback.

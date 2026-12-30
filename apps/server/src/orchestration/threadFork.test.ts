@@ -526,7 +526,7 @@ it.layer(Layer.fresh(workspaceLayer))("standalone fork final-owner compensation"
     "uncertain-retirement",
     "uncertain-preparation",
   ] as const) {
-    it.effect(`preserves final-owner authority through ${outcome} after source deletion`, () =>
+    it.effect(`retains the source workspace through ${outcome} after source deletion`, () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const source = ThreadId.make(`source-${outcome}`);
@@ -550,9 +550,8 @@ it.layer(Layer.fresh(workspaceLayer))("standalone fork final-owner compensation"
         });
         const forkSession = vi.fn<ProviderServiceShape["forkSession"]>(() =>
           Effect.gen(function* () {
-            // shareFork has committed before this mocked provider boundary. Retire
-            // the source while preparation is in flight: its files must remain
-            // owned by the provisional target until native retirement is proven.
+            // Retire the source during preparation. Even a late release request
+            // must now leave the tombstoned owner's files and identity intact.
             yield* sql`INSERT INTO hard_deleted_threads VALUES (${source}, ${createdAt})`.pipe(
               Effect.orDie,
             );
@@ -613,21 +612,13 @@ it.layer(Layer.fresh(workspaceLayer))("standalone fork final-owner compensation"
         assert.equal(result._tag, "Failure");
         assert.deepEqual(
           yield* sql`SELECT thread_id FROM standalone_thread_workspaces WHERE thread_id = ${source}`,
-          [],
+          [{ thread_id: source }],
         );
         const ownership =
           yield* sql`SELECT fork_operation_id, directory_device, directory_inode, cleanup_name FROM standalone_thread_workspaces WHERE thread_id = ${target}`;
+        assert.isTrue((yield* Effect.promise(() => fs.stat(cwd))).isDirectory());
         if (outcome === "confirmed-retirement") {
           assert.deepEqual(ownership, []);
-          assert.equal(
-            yield* Effect.promise(() =>
-              fs.stat(cwd).then(
-                () => true,
-                () => false,
-              ),
-            ),
-            false,
-          );
           assert.equal(discardSessionFork.mock.calls.length, 1);
         } else {
           assert.equal(ownership.length, 1);

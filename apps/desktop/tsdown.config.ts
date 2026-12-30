@@ -15,7 +15,11 @@ const shared = {
 export default defineConfig([
   {
     ...shared,
-    entry: { main: "src/runtimeMain.ts", "desktop-main": "src/main.ts" },
+    entry: {
+      main: "src/runtimeMain.ts",
+      "desktop-main": "src/main.ts",
+      "storage-worker": "src/storage/worker.ts",
+    },
     clean: true,
     hooks: {
       "build:done": ({ options, chunks }) => {

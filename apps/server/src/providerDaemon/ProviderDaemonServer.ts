@@ -114,6 +114,7 @@ import {
   InvalidProviderDaemonJournalEvent,
   type ProviderDaemonPersistentEventJournal,
 } from "./EventJournal.ts";
+import { reserveJournalRetirement } from "./JournalRetirement.ts";
 import {
   PROVIDER_SUPERVISOR_RUNTIME_CURSOR_PROJECTOR,
   readProviderDaemonRuntimeEventCursor,
@@ -1631,7 +1632,7 @@ export const runProviderDaemonServer = (
 const runProviderDaemonServerInternal = (
   options: ProviderDaemonServerOptions,
   identityDependencies: ProviderDaemonProcessIdentityDependencies,
-  requestRetirement?: () => void,
+  requestRetirement?: (afterClose: Effect.Effect<void>) => void,
 ): Effect.Effect<
   ProviderDaemonServerSnapshot,
   never,
@@ -1704,6 +1705,13 @@ const runProviderDaemonServerInternal = (
     let hasSyncedEventStreamSinceDrain = false;
     let highestDeliveredCursorSinceDrain = 0;
     const drainRequested = yield* Deferred.make<void>();
+    // Opening a reused owner revokes any earlier maintenance proof before
+    // this journal can read or write. Unprofiled owners never earn one.
+    const retireJournal = yield* reserveJournalRetirement(
+      sql,
+      storageOwnerKey,
+      drainIdentityAvailable,
+    );
     const journal = yield* makePersistentProviderDaemonEventJournal({
       capacity: PROVIDER_DAEMON_EVENT_JOURNAL_CAPACITY,
       ownerKey: storageOwnerKey,
@@ -1846,6 +1854,24 @@ const runProviderDaemonServerInternal = (
     );
 
     let journalWriteState: DurableWriteState = "ready";
+    let highestPublishedCursor = 0;
+    let pendingStreamHandlers = 0;
+    // The native response finish event only initiates retirement. The effect
+    // below runs after successful scoped shutdown, so the publication lane,
+    // maintenance, listening socket and drain monitor have all joined. A
+    // disconnected stream may still be awaiting a replay query even after
+    // its native close callback has decremented the diagnostic stream count.
+    // Withhold the receipt in any such case rather than extending shutdown.
+    const afterClose = Effect.suspend(() =>
+      retireJournal &&
+      retirementAcknowledged &&
+      journalWriteState === "ready" &&
+      runningRpcCount === 0 &&
+      activeStreamCount === 0 &&
+      pendingStreamHandlers === 0
+        ? retireJournal(highestPublishedCursor)
+        : Effect.void,
+    );
     const publishRuntimeEventsToJournal = Effect.gen(function* () {
       // The provider daemon journal is the durable handoff between long-lived
       // provider runtime processes and the backend/UI projections. A single bad
@@ -1890,9 +1916,10 @@ const runProviderDaemonServerInternal = (
             }),
             Effect.tap((record) =>
               Option.isSome(record)
-                ? Effect.sync(() => options.onRuntimeEventJournaled?.(event)).pipe(
-                    Effect.ignoreCause,
-                  )
+                ? Effect.sync(() => {
+                    highestPublishedCursor = Math.max(highestPublishedCursor, record.value.cursor);
+                    options.onRuntimeEventJournaled?.(event);
+                  }).pipe(Effect.ignoreCause)
                 : Effect.void,
             ),
             Effect.asVoid,
@@ -2034,7 +2061,7 @@ const runProviderDaemonServerInternal = (
                   ...(options.daemonId !== undefined ? { daemonId: options.daemonId } : {}),
                   eventCursor: latestJournalCursor,
                 });
-                requestRetirement?.();
+                requestRetirement?.(afterClose);
               }
               return;
             }
@@ -2050,7 +2077,7 @@ const runProviderDaemonServerInternal = (
                   eventCursor: latestJournalCursor,
                 },
               );
-              requestRetirement?.();
+              requestRetirement?.(afterClose);
             }
             return;
           }
@@ -2220,7 +2247,7 @@ const runProviderDaemonServerInternal = (
               settled = true;
               cleanup();
               retirementAcknowledged = true;
-              requestRetirement?.();
+              requestRetirement?.(afterClose);
             };
             const onClose = () => {
               if (settled) return;
@@ -2602,6 +2629,7 @@ const runProviderDaemonServerInternal = (
             return;
           }
           activeStreamCount += 1;
+          pendingStreamHandlers += 1;
           setProviderDaemonStreamDiagnostics({ activeStreamCount });
           void handleProviderDaemonEventStream(
             request,
@@ -2622,7 +2650,9 @@ const runProviderDaemonServerInternal = (
                 );
               }
             },
-          );
+          ).finally(() => {
+            pendingStreamHandlers -= 1;
+          });
           return;
         }
 
@@ -2981,10 +3011,14 @@ export const runProviderDaemonServerForever = (
   | SqlClient.SqlClient
 > =>
   Effect.gen(function* () {
-    const retirement = yield* Deferred.make<void>();
-    const snapshot = yield* runProviderDaemonServerInternal(options, identityDependencies, () => {
-      Deferred.doneUnsafe(retirement, Effect.void);
-    });
+    const retirement = yield* Deferred.make<Effect.Effect<void>>();
+    const snapshot = yield* runProviderDaemonServerInternal(
+      options,
+      identityDependencies,
+      (afterClose) => {
+        Deferred.doneUnsafe(retirement, Effect.succeed(afterClose));
+      },
+    );
     yield* Effect.logInfo("provider daemon listening", {
       mode: snapshot.mode,
       transport: snapshot.transport,
@@ -2993,5 +3027,7 @@ export const runProviderDaemonServerForever = (
       socketPath: snapshot.socketPath,
       pid: snapshot.pid,
     });
-    yield* Deferred.await(retirement);
-  }).pipe(Effect.scoped);
+    // A crash, interruption or failed finalizer cannot grant permission to
+    // maintain this journal. Only successful scope closure returns the proof.
+    return yield* Deferred.await(retirement);
+  }).pipe(Effect.scoped, Effect.flatten);

@@ -151,6 +151,7 @@ import Migration0127 from "./Migrations/127_AstreaThreadBindings.ts";
 import Migration0128 from "./Migrations/128_AstreaContent.ts";
 import Migration0129 from "./Migrations/129_BehaviorPlugins.ts";
 import Migration0130 from "./Migrations/130_BehaviorPluginRuntime.ts";
+import Migration0131 from "./Migrations/131_StorageMaintenance.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -297,6 +298,7 @@ export const migrationEntries = [
   [128, "AstreaContent", Migration0128],
   [129, "BehaviorPlugins", Migration0129],
   [130, "BehaviorPluginRuntime", Migration0130],
+  [131, "StorageMaintenance", Migration0131],
 ] as const;
 
 export const makeMigrationLoader = (

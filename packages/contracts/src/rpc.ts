@@ -866,6 +866,15 @@ export const WsOrchestrationHardDeleteReviewedThreadRpc = Rpc.make(
   },
 );
 
+export const WsOrchestrationHardDeleteThreadKeepingWorkspaceRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace,
+  {
+    payload: OrchestrationRpcSchemas.hardDeleteThreadKeepingWorkspace.input,
+    success: OrchestrationRpcSchemas.hardDeleteThreadKeepingWorkspace.output,
+    error: OrchestrationGetSnapshotError,
+  },
+);
+
 export const WsOrchestrationAstreaDraftRpc = Rpc.make(ORCHESTRATION_WS_METHODS.astreaDraft, {
   payload: OrchestrationRpcSchemas.astreaDraft.input,
   success: OrchestrationRpcSchemas.astreaDraft.output,
@@ -1255,6 +1264,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationPreviewThreadDeletionRpc,
   WsOrchestrationHardDeleteThreadRpc,
   WsOrchestrationHardDeleteReviewedThreadRpc,
+  WsOrchestrationHardDeleteThreadKeepingWorkspaceRpc,
   WsOrchestrationAstreaDraftRpc,
   WsOrchestrationAstreaMigrationRpc,
   WsOrchestrationSetFollowUpEditHoldRpc,

@@ -87,16 +87,21 @@ retirement and authenticated workspace ownership, not arbitrary thread text.
 
 Ordinary new chats and transcript duplicates own distinct neutral directories.
 Explicit provider-native forks intentionally share the original execution
-directory with durable reference-counted ownership. Deleting the source cannot
-erase a surviving fork's files; only the final retired owner admits cleanup.
-Root and leaf identities are durable device/inode pairs. Last-owner deletion
-reserves an exact private quarantine before rename; interrupted or inconclusive
-cleanup keeps ownership evidence and cannot delete a replacement directory.
-Provisional native fork ownership is bound to the exact command identity, so
-failure compensation cannot release a different concurrent attempt's reference.
-Confirmed provider compensation releases that reference through the same durable
-last-owner quarantine as deletion. A failed or inconclusive provider fork/cleanup
-retains ownership evidence rather than assuming its execution directory is unused.
+directory with durable reference-counted ownership. Permanent deletion of any
+chat, a whole group, or all of Trash preserves working files and their ownership
+records, even for the final owner. Host users can inspect retained directories
+in Settings → Storage. A tombstoned chat cannot reopen a retained directory.
+Provider-history approval covers the reviewed history only. New clients require
+the dedicated workspace-retaining purge RPC and refuse to fall back on older
+servers, which may recursively erase standalone files. Upgraded servers protect
+working files for legacy clients too.
+
+Root and leaf identities are durable device/inode pairs. A provisional native
+fork reference can be released after confirmed provider compensation for the
+exact command only while there is neither a committed chat nor a tombstone.
+Rollback of a final unused allocation requires its exact private quarantine
+and an empty directory. A failed or inconclusive provider fork or cleanup
+retains ownership evidence.
 Compensation diagnostics contain operation metadata, never raw provider errors.
 
 The macOS device-number durability assumption above is superseded by

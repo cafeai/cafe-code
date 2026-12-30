@@ -1,5 +1,12 @@
 import * as Schema from "effect/Schema";
-import { CheckpointRef, EventId, ProjectId, ThreadId, TurnId } from "@cafecode/contracts";
+import {
+  CheckpointRef,
+  CommandId,
+  EventId,
+  ProjectId,
+  ThreadId,
+  TurnId,
+} from "@cafecode/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -28,6 +35,7 @@ import {
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
 import { hydrateLegacyUnsettledCodexSteerIntentsForThread } from "./codexSteerIntentLedger.ts";
 import { hydrateLegacyMessageIdentitiesForThread } from "./messageIdentityLedger.ts";
+import { makeStandaloneWorkspaceStore } from "./standaloneWorkspace.ts";
 import {
   hardDeleteThreadLocalData,
   purgeHardDeletedThreadPersistence,
@@ -83,6 +91,46 @@ const exists = (filePath: string) =>
   });
 
 it.layer(Layer.fresh(testLayer))("hardDeleteThreadLocalData", (it) => {
+  it.effect("keeps standalone files and ownership after the last fork and a late rollback", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const store = yield* makeStandaloneWorkspaceStore;
+      const source = ThreadId.make("standalone-source");
+      const fork = ThreadId.make("standalone-fork");
+      const operation = CommandId.make("standalone-operation");
+      const now = "2026-05-22T00:00:00.000Z";
+      const create = (id: ThreadId) =>
+        sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at)
+          VALUES (${id}, NULL, 'Standalone', ${now}, ${now})`;
+      yield* create(source);
+      const directory = yield* store.resolve(source);
+      yield* store.shareFork(source, fork, operation);
+      yield* create(fork);
+      const workingFile = path.join(directory, "deliverable.txt");
+      yield* fileSystem.writeFileString(workingFile, "draft");
+      const ownership = () =>
+        sql`SELECT * FROM standalone_thread_workspaces
+          WHERE thread_id IN (${source}, ${fork}) ORDER BY thread_id`;
+      const before = yield* ownership();
+      assert.equal(before.length, 2);
+
+      yield* hardDeleteThreadLocalData({ threadId: source });
+      assert.isNull(yield* store.readExisting(source));
+      assert.equal(yield* store.readExisting(fork), directory);
+      yield* fileSystem.writeFileString(workingFile, "final");
+      yield* hardDeleteThreadLocalData({ threadId: fork });
+      // Missing projection alone cannot authorize compensation or a retry.
+      yield* store.discardFork(fork, operation);
+      yield* hardDeleteThreadLocalData({ threadId: fork });
+      assert.isNull(yield* store.readExisting(fork));
+      assert.equal((yield* Effect.result(store.resolve(fork)))._tag, "Failure");
+      assert.deepEqual(yield* ownership(), before);
+      assert.equal(yield* fileSystem.readFileString(workingFile), "final");
+    }),
+  );
+
   it.effect("removes local thread data and preserves unrelated rows", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

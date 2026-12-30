@@ -631,6 +631,38 @@ layer("standalone workspace ownership", (it) => {
     }),
   );
 
+  it.effect("refuses to move or erase files left in a final provisional allocation", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const source = ThreadId.make("legacy-compensation-source");
+      const target = ThreadId.make("legacy-compensation-target");
+      const operation = CommandId.make("legacy-fork");
+      yield* createThread(source);
+      const store = yield* makeStandaloneWorkspaceStore;
+      const directory = yield* store.resolve(source);
+      yield* store.shareFork(source, target, operation);
+      // Simulate a legacy source release, leaving a provisional reference.
+      yield* store.remove(source);
+      const file = path.join(directory, "output.txt");
+      yield* Effect.promise(() => fs.writeFile(file, "retain"));
+      assert.equal((yield* Effect.result(store.discardFork(target, operation)))._tag, "Failure");
+      assert.equal(yield* Effect.promise(() => fs.readFile(file, "utf8")), "retain");
+      const [row] = yield* sql<{ cleanup_name: string }>`
+        SELECT cleanup_name FROM standalone_thread_workspaces WHERE thread_id = ${target}`;
+      assert.isString(row?.cleanup_name);
+
+      // Simulate a crash after rename, with work present by the time cleanup
+      // resumes. The atomic empty-directory check must still refuse removal.
+      const quarantine = path.join(path.dirname(directory), row!.cleanup_name);
+      yield* Effect.promise(() => fs.rename(directory, quarantine));
+      assert.equal((yield* Effect.result(store.discardFork(target, operation)))._tag, "Failure");
+      assert.equal(
+        yield* Effect.promise(() => fs.readFile(path.join(quarantine, "output.txt"), "utf8")),
+        "retain",
+      );
+    }),
+  );
+
   it.effect("resumes the exact persisted cleanup quarantine after interruption", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

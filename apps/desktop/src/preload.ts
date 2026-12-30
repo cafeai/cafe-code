@@ -171,6 +171,10 @@ if (process.isMainFrame === true) {
     releaseComposerDictationCapture: (leaseId) =>
       ipcRenderer.invoke(IpcChannels.RELEASE_COMPOSER_DICTATION_CAPTURE_CHANNEL, leaseId),
     getAdvertisedEndpoints: () => ipcRenderer.invoke(IpcChannels.GET_ADVERTISED_ENDPOINTS_CHANNEL),
+    getStorageOverview: (input) =>
+      ipcRenderer.invoke(IpcChannels.GET_STORAGE_OVERVIEW_CHANNEL, input),
+    applyStorageAction: (input) =>
+      ipcRenderer.invoke(IpcChannels.APPLY_STORAGE_ACTION_CHANNEL, input),
     pickFolder: (options) => ipcRenderer.invoke(IpcChannels.PICK_FOLDER_CHANNEL, options),
     confirm: (message) => ipcRenderer.invoke(IpcChannels.CONFIRM_CHANNEL, message),
     setTheme: (theme) => ipcRenderer.invoke(IpcChannels.SET_THEME_CHANNEL, theme),

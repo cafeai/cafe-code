@@ -2,6 +2,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
+// Profile-wide advisory limit. Only optional provider diagnostics pause at this
+// threshold. It is never permission to rotate, truncate, or remove another file.
+export const logBudgetBytes = 1024 ** 3;
+
 export interface RotatingFileSinkOptions {
   readonly filePath: string;
   readonly maxBytes: number;

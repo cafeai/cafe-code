@@ -17,6 +17,7 @@ import {
   BotIcon,
   GitBranchIcon,
   GlobeIcon,
+  HardDriveIcon,
   InfoIcon,
   KeyboardIcon,
   MessagesSquareIcon,
@@ -60,6 +61,7 @@ export type SettingsSectionPath =
   | "/settings/connections"
   | "/settings/dictation"
   | "/settings/stats"
+  | "/settings/storage"
   | "/settings/archived"
   | "/settings/recently-deleted"
   | "/settings/system"
@@ -130,6 +132,13 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
         to: "/settings/archived",
         icon: ArchiveIcon,
         activePaths: ["/settings/recently-deleted"],
+      },
+      {
+        get label() {
+          return uiText("Storage");
+        },
+        to: "/settings/storage",
+        icon: HardDriveIcon,
       },
       {
         get label() {
@@ -258,15 +267,27 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
     }
     navigateBackWithinApp();
   }, [isMobile, navigateBackWithinApp, setOpenMobile]);
+  // Storage only ever describes this desktop. A browser connected to the
+  // same server has no native review surface or file management authority.
+  const groups = useMemo(
+    () =>
+      typeof window !== "undefined" && window.desktopBridge?.getStorageOverview
+        ? uiPresentation.SETTINGS_NAV_GROUPS
+        : uiPresentation.SETTINGS_NAV_GROUPS.map((group) => ({
+            ...group,
+            items: group.items.filter((item) => item.to !== "/settings/storage"),
+          })),
+    [uiPresentation],
+  );
   // Search can land on any page, including Usage and the footer items, so it
   // sees every item.
   const navItems = useMemo(
     () => [
-      ...uiPresentation.SETTINGS_NAV_GROUPS.flatMap((group) => group.items),
+      ...groups.flatMap((group) => group.items),
       uiPresentation.SETTINGS_USAGE_ITEM,
       ...uiPresentation.SETTINGS_FOOTER_ITEMS,
     ],
-    [uiPresentation],
+    [groups, uiPresentation],
   );
   const search = useSettingsSearchController({ navItems });
   const listboxId = useId();
@@ -280,7 +301,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
         ) : (
           <SettingsNavGroups
             pathname={pathname}
-            groups={uiPresentation.SETTINGS_NAV_GROUPS}
+            groups={groups}
             usageItem={uiPresentation.SETTINGS_USAGE_ITEM}
             // Returning from results fades the menu back in; the first render does not animate.
             className={search.hasSearched ? "animate-enter-fade" : undefined}

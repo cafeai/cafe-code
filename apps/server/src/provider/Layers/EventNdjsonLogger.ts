@@ -36,6 +36,11 @@ export interface EventNdjsonLogger {
 }
 
 export interface EventNdjsonLoggerOptions {
+  // The live layer owns one allowance for both optional event streams.
+  readonly budget?: {
+    readonly available: () => boolean;
+    readonly reserve: (bytes: number) => boolean;
+  };
   readonly stream: EventNdjsonStream;
   readonly maxBytes?: number;
   readonly maxFiles?: number;
@@ -272,6 +277,8 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
   });
 
   const write = Effect.fn("write")(function* (event: unknown, threadId: ThreadId | null) {
+    // Skip serialization when diagnostics are paused. Never block ingestion on a scan.
+    if (options.budget && !options.budget.available()) return;
     const threadSegment = resolveThreadSegment(threadId, globalSegment);
     const message = yield* toLogMessage(event);
     if (!message) {
@@ -282,6 +289,9 @@ export const makeEventNdjsonLogger = Effect.fn("makeEventNdjsonLogger")(function
 
     yield* lock.withPermits(1)(
       Effect.gen(function* () {
+        // Reserve the exact UTF-8 line (including timestamp and newline) before
+        // creating or rotating a sink. A failed write stays charged until refresh.
+        if (options.budget && !options.budget.reserve(Buffer.byteLength(line))) return;
         const writer = yield* resolveThreadWriterLocked(threadSegment);
         if (!writer) {
           return;

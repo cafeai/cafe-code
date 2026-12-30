@@ -6493,6 +6493,14 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 expectedDeletedAt: preRestoredDeletedAt,
               });
               assert.deepEqual(preResult, { deleted: false, skippedReason: "restored" });
+              const retainedPreResult = yield* client[
+                ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace
+              ]({
+                threadId: preRestoredThreadId,
+                expectedDeletedAt: preRestoredDeletedAt,
+                expectedDeletionId: null,
+              });
+              assert.deepEqual(retainedPreResult, { deleted: false, skippedReason: "restored" });
               assert.deepEqual(quiescedThreads, []);
 
               // A restore ahead of the reservation wins, and nothing was fenced.
@@ -6543,6 +6551,16 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 expectedDeletionId: CommandId.make("different-trash-command"),
               });
               assert.deepEqual(skipped, { deleted: false, skippedReason: "restored" });
+              const skippedRetainingFiles = yield* client[
+                ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace
+              ]({
+                threadId: memberId,
+                expectedDeletionId: CommandId.make("different-trash-command"),
+              });
+              assert.deepEqual(skippedRetainingFiles, {
+                deleted: false,
+                skippedReason: "restored",
+              });
               assert.deepEqual(quiescedThreads, [lateRestoreThreadId]);
               const purged = yield* client[ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]({
                 threadId: memberId,

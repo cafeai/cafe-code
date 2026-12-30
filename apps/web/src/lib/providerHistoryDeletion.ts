@@ -17,12 +17,24 @@ type Locale = ReturnType<typeof useUiLocale>;
 // only for this action, even if the user navigates while a bulk purge is live.
 export async function reviewPermanentDeletion(
   targets: readonly ScopedThreadRef[],
-  message: string,
+  summary: string,
   locale: Locale,
   confirm: (text: string) => Promise<boolean>,
   trashCommandId?: CommandId,
   requireCurrentReview?: () => void,
 ): Promise<ReadonlyMap<string, string> | null> {
+  // Individual, group and Empty Trash confirmations share this disclosure.
+  // A provider ticket authorizes history cleanup only. Workspace files stay
+  // on the server even when provider preview fails or no tickets are needed.
+  const message = [
+    summary,
+    uiText(
+      "Standalone workspace files will be kept. Review them in Settings → Storage on the host computer.",
+      undefined,
+      undefined,
+      locale,
+    ),
+  ].join("\n\n");
   const tickets = new Map<string, string>();
   const providers = new Map<string, number>();
   let enabled = true,

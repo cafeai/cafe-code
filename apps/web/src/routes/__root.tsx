@@ -31,6 +31,7 @@ import { SplashScreen } from "../components/SplashScreen";
 import { ClientPresenceReporter } from "../components/ClientPresenceReporter";
 import { DesktopNotificationWatcher } from "../components/DesktopNotificationWatcher";
 import { ProviderUpdateLaunchNotification } from "../components/ProviderUpdateLaunchNotification";
+import { StorageWarning } from "../components/settings/StorageWarning";
 import { WebSocketConnectionCoordinator } from "../components/WebSocketConnectionSurface";
 import { Button } from "../components/ui/button";
 import {
@@ -223,6 +224,7 @@ function RootRouteView() {
         <AmbianceLayer />
         <PowerSaveBlockerSync />
         {primaryEnvironmentAuthenticated ? <ProviderUpdateLaunchNotification /> : null}
+        {primaryEnvironmentAuthenticated ? <StorageWarning /> : null}
         {primaryEnvironmentAuthenticated ? <ClientPresenceReporter /> : null}
         {primaryEnvironmentAuthenticated ? <DesktopNotificationWatcher /> : null}
         <CommandPalette>

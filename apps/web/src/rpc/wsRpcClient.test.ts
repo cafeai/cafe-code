@@ -109,7 +109,7 @@ describe("wsRpcClient", () => {
     const ordinary = vi.fn(() => Effect.fail(interrupted));
     const protocol = {
       [ORCHESTRATION_WS_METHODS.dispatchReviewedThreadGroupCommand]: reviewed,
-      [ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]: remove,
+      [ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace]: remove,
       [ORCHESTRATION_WS_METHODS.dispatchCommand]: ordinary,
     } as unknown as WsRpcProtocolClient;
     const { orchestration } = createWsRpcClient({
@@ -122,6 +122,28 @@ describe("wsRpcClient", () => {
     expect(reviewed.mock.calls).toEqual([[trash], [undo]]);
     expect(remove).toHaveBeenCalledExactlyOnceWith(member);
     expect(ordinary).toHaveBeenCalledExactlyOnceWith(purge);
+  });
+
+  it("requires workspace retention for individual and group purges, even on old hosts", async () => {
+    const threadId = ThreadId.make("standalone");
+    const legacyPurge = vi.fn(() => Effect.succeed({ deleted: true }));
+    const keepFiles = vi.fn(() => Effect.fail(new Error("Unsupported method")));
+    const protocol = {
+      [ORCHESTRATION_WS_METHODS.hardDeleteThread]: legacyPurge,
+      [ORCHESTRATION_WS_METHODS.hardDeleteReviewedThread]: legacyPurge,
+      [ORCHESTRATION_WS_METHODS.hardDeleteThreadKeepingWorkspace]: keepFiles,
+    } as unknown as WsRpcProtocolClient;
+    const { orchestration } = createWsRpcClient({
+      request: (execute: (client: WsRpcProtocolClient) => Effect.Effect<unknown, Error>) =>
+        Effect.runPromise(execute(protocol)),
+    } as unknown as WsTransport);
+    const individual = { threadId, expectedDeletedAt: "2026-10-01T00:00:00.000Z" };
+    const group = { threadId, expectedDeletionId: CommandId.make("review") };
+    for (const input of [individual, group]) {
+      await expect(orchestration.hardDeleteThread(input)).rejects.toThrow("Unsupported method");
+    }
+    expect(keepFiles.mock.calls).toEqual([[{ ...individual, expectedDeletionId: null }], [group]]);
+    expect(legacyPurge).not.toHaveBeenCalled();
   });
 
   it("retries an interrupted durable command with the same command id", async () => {

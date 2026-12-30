@@ -164,7 +164,9 @@ const makeEventStore = Effect.gen(function* () {
           occurred_at AS "occurredAt",
           command_id AS "commandId",
           causation_event_id AS "causationEventId",
-          correlation_id AS "correlationId",
+          -- The opt-in storage pass encodes a repeated command ID as an
+          -- empty BLOB. Text (including empty text) and NULL remain literal.
+          CASE WHEN correlation_id = X'' THEN command_id ELSE correlation_id END AS "correlationId",
           payload_json AS "payload",
           metadata_json AS "metadata"
         FROM orchestration_events
