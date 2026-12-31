@@ -32,7 +32,12 @@ export function celestialCatalog(options: readonly AppModelOption[], selected: s
   if (!current) return null;
   const ordered = families.flatMap((family) => models.get(family) ?? []);
   const index = ordered.indexOf(current);
-  return { current, previous: ordered[index - 1] ?? null, next: ordered[index + 1] ?? null };
+  return {
+    provider: "codex" as const,
+    current,
+    previous: ordered[index - 1] ?? null,
+    next: ordered[index + 1] ?? null,
+  };
 }
 
 export interface CelestialControls {

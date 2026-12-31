@@ -166,15 +166,43 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
   it("enables Celestial mode only from an explicit device choice across reloads", async () => {
     localStorage.setItem(
       CLIENT_SETTINGS_STORAGE_KEY,
-      JSON.stringify({ ...DEFAULT_CLIENT_SETTINGS, celestialMode: true }),
+      JSON.stringify({
+        ...DEFAULT_CLIENT_SETTINGS,
+        celestialMode: true,
+        geminiCelestialMode: true,
+      }),
     );
     await hydrateDevicePreferences();
-    expect(getDevicePreferencesSnapshot().celestialMode).toBe(false);
+    expect(getDevicePreferencesSnapshot()).toMatchObject({
+      celestialMode: false,
+      geminiCelestialMode: false,
+    });
     for (const celestialMode of [true, false]) {
       updateDevicePreferences({ celestialMode });
       __resetDevicePreferencesForTests();
       await hydrateDevicePreferences();
-      expect(getDevicePreferencesSnapshot().celestialMode).toBe(celestialMode);
+      expect(getDevicePreferencesSnapshot()).toMatchObject({
+        celestialMode,
+        geminiCelestialMode: false,
+      });
+    }
+  });
+
+  it("preserves a prior Codex opt-in while Gemini starts off and remembers its own choice", async () => {
+    localStorage.setItem(DEVICE_PREFERENCES_STORAGE_KEY, JSON.stringify({ celestialMode: true }));
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot()).toMatchObject({
+      celestialMode: true,
+      geminiCelestialMode: false,
+    });
+    for (const geminiCelestialMode of [true, false]) {
+      updateDevicePreferences({ geminiCelestialMode });
+      __resetDevicePreferencesForTests();
+      await hydrateDevicePreferences();
+      expect(getDevicePreferencesSnapshot()).toMatchObject({
+        celestialMode: true,
+        geminiCelestialMode,
+      });
     }
   });
 

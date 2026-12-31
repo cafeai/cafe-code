@@ -12,6 +12,13 @@ const changed = {
   mcpEnabled: false,
 };
 describe("page-owned settings reset", () => {
+  it("includes only the opted-in celestial picker in an Appearance reset", () => {
+    const settings = { ...DEFAULT_UNIFIED_SETTINGS, geminiCelestialMode: true };
+    expect(getSettingsPageReset("/settings/appearance", settings, { desktop: true })).toEqual({
+      patch: { geminiCelestialMode: false },
+      labels: ["Twin Suns for Gemini"],
+    });
+  });
   it("turns off visual plugins only on Plugins reset", () => {
     const settings = { ...DEFAULT_UNIFIED_SETTINGS, enabledRenderPlugins: ["slime"] };
     expect(getSettingsPageReset("/settings/plugins", settings, { desktop: false })).toEqual({

@@ -272,6 +272,7 @@ export function getClientSettings(): ClientSettings {
           "installedRenderPlugins",
           "enabledRenderPlugins",
           "celestialMode",
+          "geminiCelestialMode",
           "subagentTabBehavior",
         ]);
   return {
@@ -355,6 +356,7 @@ export function useSettings<T = UnifiedSettings>(
         ? {
             enabledRenderPlugins: devicePreferences.enabledRenderPlugins,
             celestialMode: devicePreferences.celestialMode,
+            geminiCelestialMode: devicePreferences.geminiCelestialMode,
             subagentTabBehavior: devicePreferences.subagentTabBehavior,
             notificationsEnabled: devicePreferences.notificationsEnabled,
             userInputNotificationsEnabled: devicePreferences.userInputNotificationsEnabled,

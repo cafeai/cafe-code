@@ -747,6 +747,117 @@ describe("provider-specific composer menu actions", () => {
     });
   });
 
+  it("opts Gemini into Twin Suns independently and dispatches the exact account's advertised effort", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const instanceId = ProviderInstanceId.make("gemini-work");
+      const neon = "gemini-4-neon";
+      const helium = "gemini-helium";
+      const carbon = "gemini-4-carbon";
+      const hosted = "claude-sonnet-5-5";
+      // Neon normally advertises Extra. This account has a narrower selector,
+      // and its next visible Gemini model differs from native catalog order.
+      const work: ServerProvider = {
+        ...provider("gemini", instanceId, "Gemini work"),
+        models: [helium, neon, carbon, hosted].map((slug) => ({
+          slug,
+          name: slug,
+          isCustom: false,
+          capabilities: createModelCapabilities({
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Thinking",
+                type: "select",
+                currentValue: "low",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High" },
+                  ...(slug === helium ? [{ id: "xhigh", label: "Extra" }] : []),
+                ],
+              },
+            ],
+          }),
+        })),
+      };
+      const modelSelection = createModelSelection(instanceId, neon);
+      await using fixture = await mountComposer(
+        1100,
+        {
+          providerStatuses: [provider("gemini", "gemini-personal", "Gemini personal"), work],
+          activeThread: { ...thread(), session: null, modelSelection },
+          activeThreadModelSelection: modelSelection,
+          settings: { ...DEFAULT_UNIFIED_SETTINGS, celestialMode: true },
+        },
+        owner,
+      );
+      const selection = () => fixture.composerRef.current?.getSendContext().selectedModelSelection;
+      const trigger = page.getByRole("button", { name: /Celestial mode/ });
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      const click = (name: string) => owner.observe("selection", () => button(name).click());
+      expect(selection()).toMatchObject({ instanceId, model: neon });
+      expect(trigger.elements()).toHaveLength(0);
+      await fixture.update({
+        settings: {
+          ...DEFAULT_UNIFIED_SETTINGS,
+          geminiCelestialMode: true,
+          providerModelPreferences: {
+            [instanceId]: { hiddenModels: [carbon], modelOrder: [neon, carbon, hosted, helium] },
+          },
+        },
+      });
+      await owner.observe("controls", () => trigger.click());
+      await owner.observe("controls", () =>
+        page.getByRole("slider", { name: "Reasoning effort" }).click(),
+      );
+      for (const absent of ["Fast mode", "Persistent", "Extra"]) {
+        expect(button(absent).elements()).toHaveLength(0);
+      }
+      await owner.observe("keyboard", () => userEvent.keyboard("{End}"));
+      await owner.observe("assertion", () =>
+        expect
+          .poll(selection)
+          .toEqual(
+            createModelSelection(instanceId, neon, [{ id: "reasoningEffort", value: "high" }]),
+          ),
+      );
+
+      // Changing models keeps the picker open. Confirm the outgoing selection
+      // rather than inferring an effort change from the animated readout.
+      await click("Next model");
+      await click("Extra");
+      await owner.observe("assertion", () =>
+        expect
+          .poll(selection)
+          .toEqual(
+            createModelSelection(instanceId, helium, [{ id: "reasoningEffort", value: "xhigh" }]),
+          ),
+      );
+      // Extra must not leak back onto an account/model selector that
+      // advertises only three levels. Respect its current native choice.
+      await click("Previous model");
+      await owner.observe("assertion", () =>
+        expect
+          .poll(selection)
+          .toEqual(
+            createModelSelection(instanceId, neon, [{ id: "reasoningEffort", value: "low" }]),
+          ),
+      );
+      expect(button("Extra").elements()).toHaveLength(0);
+      // The full picker still exposes the same account's hosted Claude model.
+      await click("All models");
+      await owner.observe("selection", () =>
+        page.getByRole("listbox").getByText(hosted, { exact: true }).click(),
+      );
+      await owner.observe("assertion", () =>
+        expect.poll(selection).toMatchObject({ instanceId, model: hosted }),
+      );
+      expect(trigger.elements()).toHaveLength(0);
+      expect(fixture.onSend).not.toHaveBeenCalled();
+    });
+  });
+
   it("sends the saved Codex model and options before the live catalog arrives", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {

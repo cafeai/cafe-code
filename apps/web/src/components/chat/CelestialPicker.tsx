@@ -90,7 +90,7 @@ export function CelestialTriggerIcon({ state }: { state: CelestialPickerState })
   );
 }
 
-function SkyButton({
+export function SkyButton({
   label,
   hint,
   pressed,

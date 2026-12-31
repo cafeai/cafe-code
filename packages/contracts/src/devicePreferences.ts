@@ -28,6 +28,7 @@ import {
   DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
   DEFAULT_DEFAULT_EDITOR,
   DEFAULT_DESK_ENABLED,
+  DEFAULT_GEMINI_CELESTIAL_MODE,
   DEFAULT_INTERFACE_SCALE_PERCENT,
   DEFAULT_PDF_SIZING_MODE,
   DEFAULT_POWER_SAVE_BLOCKER_MODE,
@@ -175,9 +176,13 @@ export const DevicePreferencesSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   enabledRenderPlugins: EnabledRenderPlugins.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-  // The visual picker is opt-in for this device. It never changes model or effort defaults.
+  // Each visual picker is opt-in on this device. A saved Codex choice on
+  // an older device must never opt Gemini in or change provider defaults.
   celestialMode: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CELESTIAL_MODE)),
+  ),
+  geminiCelestialMode: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_GEMINI_CELESTIAL_MODE)),
   ),
   languagePreference: UiLanguagePreference.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
@@ -280,6 +285,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   installedRenderPlugins: Schema.optionalKey(InstalledRenderPlugins),
   enabledRenderPlugins: Schema.optionalKey(EnabledRenderPlugins),
   celestialMode: Schema.optionalKey(Schema.Boolean),
+  geminiCelestialMode: Schema.optionalKey(Schema.Boolean),
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
   subagentTabBehavior: Schema.optionalKey(SubagentTabBehavior),
@@ -339,7 +345,11 @@ export function extractDevicePreferences(
     ClientSettings,
     Exclude<
       DevicePreferencesKey,
-      "enabledRenderPlugins" | "installedRenderPlugins" | "celestialMode" | "subagentTabBehavior"
+      | "enabledRenderPlugins"
+      | "installedRenderPlugins"
+      | "celestialMode"
+      | "geminiCelestialMode"
+      | "subagentTabBehavior"
     >
   >,
   options?: { readonly includeNotifications?: boolean },
@@ -347,10 +357,11 @@ export function extractDevicePreferences(
   const includeNotifications = options?.includeNotifications ?? true;
   return {
     // A legacy snapshot (including the server seed on first write) can never
-    // opt this device into a renderer plugin or the celestial picker.
+    // opt this device into a renderer plugin or either celestial picker.
     installedRenderPlugins: [],
     enabledRenderPlugins: [],
     celestialMode: DEFAULT_CELESTIAL_MODE,
+    geminiCelestialMode: DEFAULT_GEMINI_CELESTIAL_MODE,
     languagePreference: source.languagePreference,
     chatClickBehavior: source.chatClickBehavior,
     // Existing users may keep all ordinary chats open. Do not infer a

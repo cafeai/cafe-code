@@ -369,6 +369,20 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
   {
+    id: "appearance.geminiCelestialMode",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Twin Suns for Gemini", undefined, undefined, locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText(
+        "Gemini, Celestial mode, model picker, thinking, reasoning effort, slider",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
     id: "appearance.animateWhileUnfocused",
     path: "/settings/appearance",
     kind: "setting",

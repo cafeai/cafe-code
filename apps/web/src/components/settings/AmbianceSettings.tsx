@@ -9,6 +9,7 @@ import {
   DEFAULT_AMBIANCE_REACT_MODE,
   DEFAULT_CELESTIAL_MODE,
   DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS,
+  DEFAULT_GEMINI_CELESTIAL_MODE,
   DEFAULT_SIDEBAR_STAR_MOTION,
   type AmbianceEffect,
   type SidebarStarMotion,
@@ -453,6 +454,32 @@ export function EffectsSettingsSection() {
             checked={settings.celestialMode}
             onCheckedChange={(checked) => updateSettings({ celestialMode: checked })}
             aria-label={uiText("Celestial mode", undefined, undefined, uiLocale)}
+          />
+        }
+      />
+
+      <SettingsRow
+        searchId="appearance.geminiCelestialMode"
+        title={uiText("Twin Suns for Gemini", undefined, undefined, uiLocale)}
+        description={uiText(
+          "Choose a Gemini model and adjust thinking effort with two orbiting suns.",
+          undefined,
+          undefined,
+          uiLocale,
+        )}
+        resetAction={
+          settings.geminiCelestialMode !== DEFAULT_GEMINI_CELESTIAL_MODE ? (
+            <SettingResetButton
+              label={uiText("Twin Suns for Gemini", undefined, undefined, uiLocale)}
+              onClick={() => updateSettings({ geminiCelestialMode: DEFAULT_GEMINI_CELESTIAL_MODE })}
+            />
+          ) : null
+        }
+        control={
+          <Switch
+            checked={settings.geminiCelestialMode}
+            onCheckedChange={(checked) => updateSettings({ geminiCelestialMode: checked })}
+            aria-label={uiText("Twin Suns for Gemini", undefined, undefined, uiLocale)}
           />
         }
       />

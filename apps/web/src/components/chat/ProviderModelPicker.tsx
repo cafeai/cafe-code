@@ -33,6 +33,8 @@ import { setModelPickerOpen } from "../../modelPickerOpenState";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { CelestialPickerState } from "./celestialPicker.logic";
 import { CelestialPicker, CelestialTriggerIcon } from "./CelestialPicker";
+import type { GeminiCelestialPickerState } from "./geminiCelestial.logic";
+import { GeminiCelestialPicker } from "./GeminiCelestialPicker";
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /**
@@ -40,7 +42,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    * icon, label and the default-highlighted combobox row.
    */
   activeInstanceId: ProviderInstanceId;
-  celestial?: CelestialPickerState | null;
+  celestial?: CelestialPickerState | GeminiCelestialPickerState | null;
   quotaEnvironment?: PickerQuotaEnvironment | undefined;
   model: string;
   lockedProvider: ProviderDriverKind | null;
@@ -249,7 +251,14 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           </TooltipTrigger>
           <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
         </Tooltip>
-        {celestial ? (
+        {celestial?.provider === "gemini" ? (
+          <>
+            <span className="max-w-20 shrink-0 truncate border-l border-border pl-2 text-xs text-muted-foreground">
+              {effortLabel ?? uiText("Native default", undefined, undefined, uiLocale)}
+            </span>
+            <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+          </>
+        ) : celestial ? (
           <CelestialTriggerIcon state={celestial} />
         ) : (
           <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
@@ -267,19 +276,24 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     setIsMenuOpen(open);
   };
 
-  const pickerContent = (layout: "popover" | "sheet") =>
-    showSky ? (
-      <CelestialPicker
-        state={celestial}
-        active={isMenuOpen}
-        onAllModels={() => setSkyInstance(null)}
-        onModelChange={(model) => {
+  const pickerContent = (layout: "popover" | "sheet") => {
+    if (showSky) {
+      const skyProps = {
+        active: isMenuOpen,
+        onAllModels: () => setSkyInstance(null),
+        onModelChange: (model: string) => {
           // Stay open for the orbit transition. Reuse the ordinary selection
           // path and never change accounts through a neighbor.
           if (!props.disabled && isMenuOpen) props.onInstanceModelChange(activeInstanceId, model);
-        }}
-      />
-    ) : (
+        },
+      };
+      return celestial.provider === "gemini" ? (
+        <GeminiCelestialPicker state={celestial} {...skyProps} />
+      ) : (
+        <CelestialPicker state={celestial} {...skyProps} />
+      );
+    }
+    return (
       <ModelPickerContent
         activeInstanceId={activeInstanceId}
         quotaEnvironment={isMenuOpen ? props.quotaEnvironment : undefined}
@@ -296,6 +310,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         onInstanceModelChange={handleInstanceModelChange}
       />
     );
+  };
 
   if (useBottomDrawer) {
     return (

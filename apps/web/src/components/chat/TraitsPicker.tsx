@@ -35,6 +35,7 @@ import { getProviderModelCapabilities } from "../../providerModels";
 import { getLocalizedProviderOptionDescriptors } from "../../providerOptionPresentation";
 import { cn } from "~/lib/utils";
 import { celestialFastControl, type CelestialControls } from "./celestialPicker.logic";
+import { geminiCelestialLevels } from "./geminiCelestial.logic";
 import {
   orderThinkingLevels,
   type ThinkingLevel,
@@ -345,24 +346,32 @@ export function useComposerTraitControls(
   const editor = useTraitsEditor(input);
   const thinkingLevel = useThinkingLevelControl(input, editor);
   const conventional = { thinkingLevel, celestial: null };
-  if (!enableCelestial || input.provider !== "codex") return conventional;
+  const gemini = input.provider === "gemini";
+  if (!enableCelestial || (!gemini && input.provider !== "codex")) return conventional;
   const { descriptors, handleSelectChange, updateDescriptors } = editor;
   const effort = findEffortDescriptor(descriptors);
-  if (effort?.id !== "reasoningEffort") return conventional;
-  const value = getDescriptorStringValue(effort);
+  const value = getDescriptorStringValue(effort ?? null);
   // The native catalog can leave the initial effort inherited. Show that
   // honestly until the user selects a level. Stale explicit selections stay
   // in the ordinary menu with its existing recovery guidance.
-  if (value !== null && !thinkingLevel) return conventional;
-  const levels = orderThinkingLevels(
-    effort.options.filter(
-      (option) => option.id !== "persistent" && !effort.promptInjectedValues?.includes(option.id),
-    ),
-  );
-  if (levels.length === 0) return conventional;
-  const persistent = effort.options.find(
-    (option) => option.id === "persistent" && !effort.promptInjectedValues?.includes(option.id),
-  );
+  let levels: readonly ThinkingLevel[];
+  let persistent: ThinkingLevel | undefined;
+  if (gemini) {
+    // Gemini can report a single level or no thinking selector at all.
+    // Never supplement that model's descriptor with Codex-only controls.
+    const choices = geminiCelestialLevels(effort);
+    if (!choices || (value !== null && !choices.some((level) => level.id === value)))
+      return conventional;
+    levels = choices;
+  } else {
+    if (effort?.id !== "reasoningEffort" || (value !== null && !thinkingLevel)) return conventional;
+    const native = effort.options.filter(
+      (option) => !effort.promptInjectedValues?.includes(option.id),
+    );
+    levels = orderThinkingLevels(native.filter((option) => option.id !== "persistent"));
+    if (levels.length === 0) return conventional;
+    persistent = native.find((option) => option.id === "persistent");
+  }
   const owner = "onModelOptionsChange" in input ? null : (input.draftId ?? input.threadRef);
   if (!owner) return conventional;
   return {
@@ -372,20 +381,22 @@ export function useComposerTraitControls(
         owner,
         input.providerInstanceId,
         input.model,
-        levels.map((level) => level.id),
+        levels.map((level) => [level.id, level.label]),
         persistent?.id,
       ]),
       levels,
       value,
       persistent,
-      defaultLevel: effort.options.find(
+      defaultLevel: effort?.options.find(
         (option) => option.isDefault && levels.some((level) => level.id === option.id),
       )?.id,
-      fast: celestialFastControl(descriptors, (id, next) =>
-        updateDescriptors(replaceDescriptorCurrentValue(descriptors, id, next)),
-      ),
+      fast: gemini
+        ? null
+        : celestialFastControl(descriptors, (id, next) =>
+            updateDescriptors(replaceDescriptorCurrentValue(descriptors, id, next)),
+          ),
       onChange: (id) => {
-        if (levels.some((level) => level.id === id) || persistent?.id === id)
+        if (effort && (levels.some((level) => level.id === id) || persistent?.id === id))
           handleSelectChange(effort, id);
       },
     },

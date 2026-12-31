@@ -2139,7 +2139,7 @@ describe("settings panels", () => {
     expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
-  it("opts into Celestial mode and restores the default on this device only", async (context) => {
+  it("opts into Codex and Gemini celestial pickers independently on this device only", async (context) => {
     const fixture = settingsFixture(context);
     const desktopBridge = createDesktopBridgeStub();
     const save = vi.fn().mockResolvedValue(undefined);
@@ -2153,15 +2153,35 @@ describe("settings panels", () => {
       </AppAtomRegistryProvider>,
     );
     const toggle = page.getByRole("switch", { name: "Celestial mode" });
+    const gemini = page.getByRole("switch", { name: "Twin Suns for Gemini" });
     await expect.element(toggle).not.toBeChecked();
+    await expect.element(gemini).not.toBeChecked();
     await fixture.input(() => toggle.click());
     await expect.element(toggle).toBeChecked();
-    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ celestialMode: true }));
+    await expect.element(gemini).not.toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ celestialMode: true, geminiCelestialMode: false }),
+    );
+    await fixture.input(() => gemini.click());
+    await expect.element(gemini).toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ celestialMode: true, geminiCelestialMode: true }),
+    );
     await fixture.input(() =>
       page.getByRole("button", { name: "Reset Celestial mode to default" }).click(),
     );
     await expect.element(toggle).not.toBeChecked();
-    expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ celestialMode: false }));
+    await expect.element(gemini).toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ celestialMode: false, geminiCelestialMode: true }),
+    );
+    await fixture.input(() =>
+      page.getByRole("button", { name: "Reset Twin Suns for Gemini to default" }).click(),
+    );
+    await expect.element(gemini).not.toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ celestialMode: false, geminiCelestialMode: false }),
+    );
     expect(updateClientSettings).not.toHaveBeenCalled();
   });
 

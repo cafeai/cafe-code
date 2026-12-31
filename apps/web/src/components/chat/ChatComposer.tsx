@@ -130,6 +130,7 @@ import {
 } from "./composerProviderState";
 import { useComposerTraitControls } from "./TraitsPicker";
 import { celestialCatalog } from "./celestialPicker.logic";
+import { geminiCelestialCatalog } from "./geminiCelestial.logic";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { ContextWindowDetails } from "./ContextWindowDetails";
 import { Dialog, DialogHeader, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
@@ -2517,9 +2518,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // constraints as the full picker. A model name cannot opt another driver in.
   const celestialModels = useMemo(() => {
     if (
-      !settings.celestialMode ||
-      selectedProvider !== "codex" ||
-      selectedProviderEntry?.driverKind !== "codex" ||
+      !(
+        (settings.celestialMode && selectedProvider === "codex") ||
+        (settings.geminiCelestialMode && selectedProvider === "gemini")
+      ) ||
+      selectedProviderEntry?.driverKind !== selectedProvider ||
       !selectedProviderEntry.enabled ||
       !selectedProviderEntry.isAvailable ||
       selectedProviderEntry.status !== "ready" ||
@@ -2529,12 +2532,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedProviderEntry.continuationGroupKey !== lockedContinuationGroupKey)
     )
       return null;
-    return celestialCatalog(
+    const catalog = selectedProvider === "gemini" ? geminiCelestialCatalog : celestialCatalog;
+    return catalog(
       modelOptionsByInstance.get(selectedInstanceId) ?? [],
       selectedModelForPickerWithCustomFallback,
     );
   }, [
     settings.celestialMode,
+    settings.geminiCelestialMode,
     selectedProvider,
     selectedProviderEntry,
     pluginAccount,

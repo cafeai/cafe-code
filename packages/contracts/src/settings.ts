@@ -55,6 +55,7 @@ export const DEFAULT_POWER_SAVE_BLOCKER_MODE: PowerSaveBlockerMode = "off";
 
 export const DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS = false;
 export const DEFAULT_CELESTIAL_MODE = false;
+export const DEFAULT_GEMINI_CELESTIAL_MODE = false;
 export const DEFAULT_SHOW_SIDEBAR_SEARCH = true;
 export const DEFAULT_SHOW_SIDEBAR_DEV_BADGE = true;
 export const DEFAULT_SHOW_SIDEBAR_MASCOT = false;
@@ -1220,6 +1221,7 @@ export const EnabledRenderPlugins = Schema.Array(RenderPluginId).check(Schema.is
 export type UnifiedSettings = ServerSettings &
   ClientSettings & {
     readonly celestialMode: boolean;
+    readonly geminiCelestialMode: boolean;
     readonly subagentTabBehavior: SubagentTabBehavior;
     readonly enabledRenderPlugins: typeof EnabledRenderPlugins.Type;
   };
@@ -1227,6 +1229,7 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ...DEFAULT_SERVER_SETTINGS,
   ...DEFAULT_CLIENT_SETTINGS,
   celestialMode: DEFAULT_CELESTIAL_MODE,
+  geminiCelestialMode: DEFAULT_GEMINI_CELESTIAL_MODE,
   subagentTabBehavior: DEFAULT_SUBAGENT_TAB_BEHAVIOR,
   enabledRenderPlugins: [],
 };
