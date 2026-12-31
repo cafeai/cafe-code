@@ -156,6 +156,16 @@ describe("WorkspaceStateService (Migration 115)", () => {
         const saved = yield* ws.updateDesk({ desk: firstDesk });
         expect(saved.desk?.revision).toBe(1);
         expect(saved.desk?.groups.g1?.threadIds).toEqual([t1]);
+        expect(saved.desk?.pinnedSubagentIds).toBeUndefined();
+
+        // Neither duplicate nor detached pins can consume a revision or
+        // grant a future tab an implicit pin when its ID is later opened.
+        for (const pinnedSubagentIds of [[t1, t1], [ThreadId.make("unopened")]]) {
+          const invalid = yield* Effect.exit(
+            ws.updateDesk({ desk: { ...firstDesk, pinnedSubagentIds }, expectedRevision: 1 }),
+          );
+          expect(invalid._tag).toBe("Failure");
+        }
 
         // Stale expectedRevision must be rejected.
         const conflictExit = yield* Effect.exit(
@@ -185,6 +195,7 @@ describe("WorkspaceStateService (Migration 115)", () => {
         const updated = yield* ws.updateDesk({
           desk: {
             ...firstDesk,
+            pinnedSubagentIds: [t2],
             groups: {
               g1: { id: "g1", name: "Work", threadIds: [t1] },
               g2: { id: "g2", name: "Side", threadIds: [t2] },
@@ -194,6 +205,7 @@ describe("WorkspaceStateService (Migration 115)", () => {
         });
         expect(updated.desk?.revision).toBe(2);
         expect(updated.desk?.groups.g1?.name).toBe("Work");
+        expect((yield* ws.getState).desk?.pinnedSubagentIds).toEqual([t2]);
       }),
     );
   });

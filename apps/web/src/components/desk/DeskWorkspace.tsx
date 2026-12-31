@@ -1,7 +1,10 @@
 import { useUiLocale } from "~/i18n";
 import { uiText } from "@cafecode/shared/i18n";
+import { scopedThreadKey } from "@cafecode/client-runtime";
 import {
+  createContext,
   Fragment,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -23,10 +26,12 @@ import {
   type DragMoveEvent,
 } from "@dnd-kit/core";
 import {
+  ArrowLeft,
   GripVertical,
   Maximize2,
   Minimize2,
   MoreHorizontal,
+  Pin,
   RotateCcw,
   Search,
   X,
@@ -50,6 +55,8 @@ import {
   canSplitDeskGroup,
   deskGroupIds,
   deskGroupForTab,
+  deskGroupForView,
+  deskVisibleTarget,
   deskTabKey,
   resolveDeskOpenPolicy,
   type DeskAction,
@@ -58,6 +65,12 @@ import {
   type DeskState,
 } from "../../deskModel";
 import { useWorkspaceEnvironmentId } from "~/environments/workspace";
+import { useWorkspaceSidebarThreads } from "~/environments/workspaceData";
+import {
+  buildSidebarThreadGroupIndex,
+  EMPTY_SIDEBAR_THREAD_GROUP_INDEX,
+  type SidebarThreadGroupNode,
+} from "../sidebar/threadGroups.logic";
 import { useSettings } from "../../hooks/useSettings";
 import { useIsMobile } from "../../hooks/useMediaQuery";
 import {
@@ -148,6 +161,9 @@ function focusTabAfterSelection(tabKey: string) {
 function useDeskRouteSync() {
   const navigate = useNavigate();
   const chatClickBehavior = useSettings((settings) => settings.chatClickBehavior);
+  const behavior = useSettings((s) => s.subagentTabBehavior);
+  const threads = useWorkspaceSidebarThreads();
+  const index = useMemo(() => buildSidebarThreadGroupIndex(threads), [threads]);
   const environmentId = useWorkspaceEnvironmentId();
   const target = useParams({ strict: false, select: resolveThreadRouteTarget });
   const routeKey = target ? deskTabKey(target) : "";
@@ -250,6 +266,32 @@ function useDeskRouteSync() {
     dispatch,
   ]);
 
+  // Apply the same classification to old layouts, remote snapshots and
+  // chat opens outside the sidebar. Ignore unresolved or archived families.
+  useLayoutEffect(() => {
+    if (
+      !environmentId ||
+      !bootstrapped ||
+      desk.environmentId !== environmentId ||
+      behavior !== "sidebar"
+    )
+      return;
+    const keys = new Set<string>();
+    for (const group of Object.values(desk.groups)) {
+      for (const key of group.tabs) {
+        const tab = desk.targets[key];
+        if (
+          tab?.kind === "server" &&
+          index.nestedThreadKeys.has(scopedThreadKey(tab.threadRef)) &&
+          !desk.pinnedSubagentKeys?.includes(key)
+        )
+          keys.add(key);
+      }
+    }
+    if (keys.size && useDeskStore.getState().desk === desk)
+      dispatch({ type: "syncSubagents", keys });
+  }, [bootstrapped, environmentId, desk, behavior, index, dispatch]);
+
   useEffect(() => {
     if (!environmentId || !bootstrapped || desk.environmentId !== environmentId) return;
     if (lastRoute.current !== routeKey) {
@@ -293,6 +335,11 @@ function useDeskRouteSync() {
             // A current URL can restore a preview, but must never pin it on reload.
             // Existing kept tabs retain their permanent state when selected here.
             preview: !pending && target.kind === "server" && chatClickBehavior === "preview",
+            ...(!pending &&
+            target.kind === "server" &&
+            index.nestedThreadKeys.has(scopedThreadKey(target.threadRef))
+              ? { subagent: behavior }
+              : {}),
           });
           return;
         }
@@ -303,11 +350,12 @@ function useDeskRouteSync() {
     // Reading the live store also covers a cleanup earlier in this commit.
     const focused = useDeskStore.getState().focusedThread;
     const currentEditor = focused ? null : useDeskStore.getState().activeDraftId;
-    const activeKey = focused
-      ? deskTabKey({ kind: "server", threadRef: focused })
+    const next: ThreadRouteTarget | undefined = focused
+      ? { kind: "server", threadRef: focused }
       : currentEditor
-        ? deskTabKey({ kind: "draft", draftId: currentEditor })
-        : (latest.groups[latest.activeGroupId]?.activeTabKey ?? "");
+        ? { kind: "draft", draftId: currentEditor }
+        : deskVisibleTarget(latest, latest.groups[latest.activeGroupId]);
+    const activeKey = next ? deskTabKey(next) : "";
     // Preserve the existing no-project empty route behavior. Its route guard,
     // not the layout, decides whether an unknown deep link should redirect.
     if (
@@ -320,9 +368,6 @@ function useDeskRouteSync() {
     // Serialize route writes. A rapid B→C selection must not treat the delayed
     // B route commit as external navigation and steal focus back from C.
     if (activeKey === routeKey || expectedRoute.current !== null) return;
-    const next = currentEditor
-      ? { kind: "draft" as const, draftId: currentEditor }
-      : latest.targets[activeKey];
     expectedRoute.current = activeKey;
     const navigation =
       next?.kind === "server"
@@ -348,9 +393,86 @@ function useDeskRouteSync() {
     drafts,
     readyDrafts,
     chatClickBehavior,
+    behavior,
+    index,
     dispatch,
     navigate,
   ]);
+  return index;
+}
+
+const DeskThreadGroups = createContext(EMPTY_SIDEBAR_THREAD_GROUP_INDEX);
+
+/** Keep navigation in the existing themed chrome. The parent may itself be
+ * a subagent, so walking back one level must also respect the user's mode. */
+function SubagentBreadcrumb({
+  node,
+  target,
+  groupId,
+  canPin,
+}: {
+  node: SidebarThreadGroupNode;
+  target: Extract<ThreadRouteTarget, { kind: "server" }>;
+  groupId: string;
+  canPin: boolean;
+}) {
+  const locale = useUiLocale();
+  const index = useContext(DeskThreadGroups);
+  const dispatch = useDeskStore((s) => s.dispatch);
+  const behavior = useSettings((s) => s.subagentTabBehavior);
+  const parent = {
+    kind: "server" as const,
+    threadRef: { environmentId: node.environmentId, threadId: node.ownerThreadId },
+  };
+  const owner = useDeskTabMetadata(parent);
+  const child = useDeskTabMetadata(target);
+  const pin = uiText("Pin to tab bar", undefined, undefined, locale);
+  return (
+    <div
+      className="no-drag flex min-w-0 shrink-0 items-center gap-1.5 border-b border-border bg-muted/30 px-2 py-1 text-xs text-muted-foreground"
+      data-cafe-window-no-drag="true"
+    >
+      <Button
+        variant="ghost"
+        size="xs"
+        className="min-w-0 max-w-[40%]"
+        title={owner.title}
+        onClick={() =>
+          dispatch({
+            type: "open",
+            target: parent,
+            groupId,
+            preview: true,
+            ...(index.nestedThreadKeys.has(node.ownerKey) ? { subagent: behavior } : {}),
+          })
+        }
+      >
+        <ArrowLeft aria-hidden="true" />
+        <span className="truncate">{owner.title}</span>
+      </Button>
+      <span aria-hidden="true">/</span>
+      <span className="truncate" title={node.title}>
+        {node.title}
+      </span>
+      <span aria-hidden="true">/</span>
+      <span className="truncate font-medium text-foreground" title={child.title}>
+        {child.title}
+      </span>
+      {canPin && (
+        <Button
+          variant="ghost"
+          size="xs"
+          aria-label={pin}
+          title={pin}
+          className="ml-auto shrink-0"
+          onClick={() => dispatch({ type: "open", target, groupId, subagent: "pin" })}
+        >
+          <Pin aria-hidden="true" />
+          <span className="hidden sm:inline">{pin}</span>
+        </Button>
+      )}
+    </div>
+  );
 }
 
 function GroupGrip({ group }: { group: DeskGroup }) {
@@ -392,6 +514,11 @@ function ChatTab({
   const uiLocale = useUiLocale();
 
   const meta = useDeskTabMetadata(target);
+  const indexByThread = useContext(DeskThreadGroups);
+  const isSubagent =
+    target.kind === "server" &&
+    indexByThread.nestedThreadKeys.has(scopedThreadKey(target.threadRef));
+  const tabPinned = useDeskStore((s) => s.desk.pinnedSubagentKeys?.includes(tabKey));
   const deletionLabel = useDeskDeletionLabel(meta.threadRef);
   const showDeleting = useDelayedFlag(Boolean(deletionLabel));
   const dispatch = useDeskStore((s) => s.dispatch);
@@ -439,7 +566,11 @@ function ChatTab({
           dispatch({ type: "select", tabKey });
           focusTabAfterSelection(tabKey);
         }}
-        onDoubleClick={() => dispatch({ type: "keepOpen", tabKey })}
+        onDoubleClick={() =>
+          dispatch(
+            isSubagent ? { type: "open", target, subagent: "pin" } : { type: "keepOpen", tabKey },
+          )
+        }
         onKeyDown={(event) => {
           // Once a keyboard drag is active, its sensor owns arrow/Space/Escape.
           if (drag.isDragging) return;
@@ -477,7 +608,11 @@ function ChatTab({
         ) : (
           <ThreadStatusLabel status={meta.status} />
         )}
-        {meta.threadRef ? <ChatPinIndicator threadRef={meta.threadRef} /> : null}
+        {tabPinned ? (
+          <Pin aria-hidden="true" className="size-3 shrink-0 text-primary" />
+        ) : meta.threadRef ? (
+          <ChatPinIndicator threadRef={meta.threadRef} />
+        ) : null}
         <span className="desk-tab-title">{meta.title}</span>
       </button>
       <Tooltip>
@@ -926,7 +1061,7 @@ function ResizeDivider({
 export default function DeskWorkspace() {
   const uiLocale = useUiLocale();
 
-  useDeskRouteSync();
+  const threadGroups = useDeskRouteSync();
   const isMobile = useIsMobile();
   // Narrow web clients use the chat's own header with no Desk bar at all. The
   // Chat tabs setting is separate: it keeps the Desk bar (and its splits and
@@ -1016,7 +1151,7 @@ export default function DeskWorkspace() {
   // maximized group underneath it. Navigation and removal retire this view.
   const canFocus = deskEnabled && desk.sidebarMode === "desk";
   const focusKey = focusedThread ? deskTabKey({ kind: "server", threadRef: focusedThread }) : null;
-  const focusGroup = focusKey ? deskGroupForTab(desk, focusKey) : undefined;
+  const focusGroup = focusKey ? deskGroupForView(desk, focusKey) : undefined;
   const inFocus = !!focusGroup;
   useLayoutEffect(() => {
     menuOwner.current = null;
@@ -1060,10 +1195,13 @@ export default function DeskWorkspace() {
   const editorTarget: ThreadRouteTarget | null = activeEditor
     ? { kind: "draft", draftId: activeEditor.draftId }
     : null;
-  const activeKey = focusKey ?? desk.groups[desk.activeGroupId]?.activeTabKey;
-  const selectedTarget = editorTarget ?? (activeKey ? desk.targets[activeKey] : null);
+  const focusTarget: ThreadRouteTarget | null =
+    inFocus && focusedThread ? { kind: "server", threadRef: focusedThread } : null;
+  const selectedTarget =
+    editorTarget ?? focusTarget ?? deskVisibleTarget(desk, desk.groups[desk.activeGroupId]);
   const hasTabs = Object.values(desk.groups).some((g) => g.tabs.length > 0);
-  const hasVisibleChat = hasTabs || editorTarget !== null;
+  const hasVisibleChat =
+    hasTabs || editorTarget !== null || Object.values(desk.groups).some((g) => g.sidebarView);
   const admitted = (target: ThreadRouteTarget) =>
     target.kind === "server"
       ? target.threadRef.environmentId === primaryEnvironmentId &&
@@ -1117,9 +1255,10 @@ export default function DeskWorkspace() {
     const group = current.groups[groupId];
     if (!group || current.environmentId !== primaryEnvironmentId) return;
     const editorMenu = tabKey === null && groupId === editorGroupId && editorTarget !== null;
-    const key = editorMenu ? null : (tabKey ?? group.activeTabKey);
+    const sidebarTarget = !editorMenu && !tabKey ? group.sidebarView : undefined;
+    const key = editorMenu || sidebarTarget ? null : (tabKey ?? group.activeTabKey);
     if (key && !group.tabs.includes(key)) return;
-    const target = editorMenu ? editorTarget : key ? current.targets[key] : null;
+    const target = editorMenu ? editorTarget : key ? current.targets[key] : sidebarTarget;
     const openActions = target ? getOpenActions(target) : null;
     const owner = Symbol();
     menuOwner.current = owner;
@@ -1130,8 +1269,24 @@ export default function DeskWorkspace() {
       items.push({ id, label, disabled });
       actions.set(id, action);
     };
-    if (key && target) {
-      if (group.previewTabKey === key)
+    const agent =
+      target?.kind === "server" &&
+      threadGroups.nestedThreadKeys.has(scopedThreadKey(target.threadRef));
+    if (key && current.pinnedSubagentKeys?.includes(key)) {
+      item("unpin-tab", uiText("Unpin from tab bar", undefined, undefined, uiLocale), {
+        type: "unpinSubagent",
+        key,
+      });
+    } else if (agent && target) {
+      item("pin-tab", uiText("Pin to tab bar", undefined, undefined, uiLocale), {
+        type: "open",
+        target,
+        groupId,
+        subagent: "pin",
+      });
+    }
+    if ((key || sidebarTarget) && target) {
+      if (key && !agent && group.previewTabKey === key)
         item("keep-open", uiText("Keep open", undefined, undefined, uiLocale), {
           type: "keepOpen",
           tabKey: key,
@@ -1148,6 +1303,8 @@ export default function DeskWorkspace() {
         });
       }
       chatActions.addItems(target, items);
+    }
+    if (key && target) {
       item("close", uiText("Close tab", undefined, undefined, uiLocale), {
         type: "close",
         tabKey: key,
@@ -1492,10 +1649,28 @@ export default function DeskWorkspace() {
           ) : (
             panes.map(({ groupId, rect }) => {
               const group = desk.groups[groupId];
-              const key = focusKey ?? group?.activeTabKey;
               const pendingEditor = editorTarget !== null && groupId === editorGroupId;
-              const target = pendingEditor ? editorTarget : key ? desk.targets[key] : null;
+              const target = pendingEditor
+                ? editorTarget
+                : (focusTarget ?? deskVisibleTarget(desk, group));
               if (!group || !target || desk.environmentId !== primaryEnvironmentId) return null;
+              const key = deskTabKey(target);
+              const sidebarView =
+                group.sidebarView && deskTabKey(group.sidebarView) === key
+                  ? group.sidebarView
+                  : null;
+              const parent =
+                sidebarView &&
+                threadGroups.parentGroupByMemberKey.get(scopedThreadKey(sidebarView.threadRef));
+              const breadcrumb =
+                sidebarView && parent && !inFocus ? (
+                  <SubagentBreadcrumb
+                    node={parent}
+                    target={sidebarView}
+                    groupId={groupId}
+                    canPin={deskOpenPolicy === "tabs"}
+                  />
+                ) : null;
               const active = inFocus || groupId === desk.activeGroupId;
               return (
                 <Pane
@@ -1516,95 +1691,104 @@ export default function DeskWorkspace() {
                         dispatch({ type: "sessionRail", groupId, docked }),
                     }}
                   >
-                    {renderChat(
-                      target,
-                      compactNavigation
-                        ? undefined
-                        : (controls) => (
-                            <>
-                              <GroupTabs
-                                controls={controls}
-                                rect={rect}
-                                group={group}
-                                pendingEditor={pendingEditor}
-                                showTabs={showDeskTabs && !inFocus}
-                                focusControl={
-                                  canFocus && target.kind === "server" ? (
-                                    <DeskFocusButton threadRef={target.threadRef} />
-                                  ) : null
-                                }
-                                preview={
-                                  deskOpenPolicy === "tabs" &&
-                                  !pendingEditor &&
-                                  group.previewTabKey !== undefined &&
-                                  group.previewTabKey === key
-                                }
-                                hint={hint}
-                                restoreGroups={restoreGroups}
-                                canRestoreGroups={canRestoreGroups}
-                                showFocusToggle={showFocusToggle && !inFocus}
-                                onToggleFocus={() => toggleGroupFocus(groupId)}
-                                onMenu={(key, pos) => {
-                                  void showMenu(groupId, key, pos);
-                                }}
-                                onRename={rename}
-                                onRenameGroup={() => {
-                                  setGroupName(group.name);
-                                  setRenameGroup({ groupId, desk: useDeskStore.getState().desk });
-                                }}
-                              />
-                              {!inFocus && isolated && groupIds.length > 1 && (
-                                <div
-                                  className="desk-group-switcher"
-                                  role="group"
-                                  aria-label={uiText("Chat groups", undefined, undefined, uiLocale)}
-                                >
-                                  {groupIds.map((id) => (
-                                    <button
-                                      key={id}
-                                      aria-pressed={id === isolated}
-                                      onClick={() => {
-                                        dispatch({ type: "activateGroup", groupId: id });
-                                        if (desk.focusedGroupId)
-                                          dispatch({ type: "focus", groupId: id });
-                                      }}
-                                    >
-                                      {desk.groups[id]!.name}
-                                    </button>
-                                  ))}
-                                  {desk.focusedGroupId && (
-                                    <button
-                                      disabled={!canRestoreGroups}
-                                      title={
-                                        canRestoreGroups
-                                          ? undefined
-                                          : uiText(
-                                              "Enlarge the window to restore all groups",
-                                              undefined,
-                                              undefined,
-                                              uiLocale,
-                                            )
-                                      }
-                                      onClick={() => toggleGroupFocus(groupId)}
-                                    >
-                                      {uiText("Restore layout", undefined, undefined, uiLocale)}
-                                    </button>
-                                  )}
-                                  {!canRestoreGroups && (
-                                    <span className="self-center px-2 whitespace-nowrap text-muted-foreground">
-                                      {uiText(
-                                        "Enlarge the window to restore all groups",
-                                        undefined,
-                                        undefined,
-                                        uiLocale,
-                                      )}
-                                    </span>
-                                  )}
-                                </div>
-                              )}
-                            </>
-                          ),
-                    )}
+                    <DeskThreadGroups value={threadGroups}>
+                      {compactNavigation && breadcrumb}
+                      {renderChat(
+                        target,
+                        compactNavigation
+                          ? undefined
+                          : (controls) => (
+                              <>
+                                <GroupTabs
+                                  controls={controls}
+                                  rect={rect}
+                                  group={group}
+                                  pendingEditor={pendingEditor || !!sidebarView}
+                                  showTabs={showDeskTabs && !inFocus}
+                                  focusControl={
+                                    canFocus && target.kind === "server" ? (
+                                      <DeskFocusButton threadRef={target.threadRef} />
+                                    ) : null
+                                  }
+                                  preview={
+                                    deskOpenPolicy === "tabs" &&
+                                    !pendingEditor &&
+                                    group.previewTabKey !== undefined &&
+                                    group.previewTabKey === key
+                                  }
+                                  hint={hint}
+                                  restoreGroups={restoreGroups}
+                                  canRestoreGroups={canRestoreGroups}
+                                  showFocusToggle={showFocusToggle && !inFocus}
+                                  onToggleFocus={() => toggleGroupFocus(groupId)}
+                                  onMenu={(key, pos) => {
+                                    void showMenu(groupId, key, pos);
+                                  }}
+                                  onRename={rename}
+                                  onRenameGroup={() => {
+                                    setGroupName(group.name);
+                                    setRenameGroup({ groupId, desk: useDeskStore.getState().desk });
+                                  }}
+                                />
+                                {!inFocus && isolated && groupIds.length > 1 && (
+                                  <div
+                                    className="desk-group-switcher"
+                                    role="group"
+                                    aria-label={uiText(
+                                      "Chat groups",
+                                      undefined,
+                                      undefined,
+                                      uiLocale,
+                                    )}
+                                  >
+                                    {groupIds.map((id) => (
+                                      <button
+                                        key={id}
+                                        aria-pressed={id === isolated}
+                                        onClick={() => {
+                                          dispatch({ type: "activateGroup", groupId: id });
+                                          if (desk.focusedGroupId)
+                                            dispatch({ type: "focus", groupId: id });
+                                        }}
+                                      >
+                                        {desk.groups[id]!.name}
+                                      </button>
+                                    ))}
+                                    {desk.focusedGroupId && (
+                                      <button
+                                        disabled={!canRestoreGroups}
+                                        title={
+                                          canRestoreGroups
+                                            ? undefined
+                                            : uiText(
+                                                "Enlarge the window to restore all groups",
+                                                undefined,
+                                                undefined,
+                                                uiLocale,
+                                              )
+                                        }
+                                        onClick={() => toggleGroupFocus(groupId)}
+                                      >
+                                        {uiText("Restore layout", undefined, undefined, uiLocale)}
+                                      </button>
+                                    )}
+                                    {!canRestoreGroups && (
+                                      <span className="self-center px-2 whitespace-nowrap text-muted-foreground">
+                                        {uiText(
+                                          "Enlarge the window to restore all groups",
+                                          undefined,
+                                          undefined,
+                                          uiLocale,
+                                        )}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                {breadcrumb}
+                              </>
+                            ),
+                      )}
+                    </DeskThreadGroups>
                   </ChatPaneContext>
                 </Pane>
               );

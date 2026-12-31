@@ -29,8 +29,10 @@ import { useComposerDraftStore } from "../../composerDraftStore";
 import {
   DESK_LIMITS,
   deskGroupForTab,
+  deskGroupForView,
   deskGroupIds,
   deskTabKey,
+  deskVisibleTarget,
   type DeskGroup,
   type DeskState,
 } from "../../deskModel";
@@ -83,7 +85,7 @@ import {
 } from "./deskSidebar.logic";
 import { useDeskTabMetadata } from "./useDeskTabMetadata";
 import { useDeskChatActions, useDeskDeletionLabel } from "./useDeskChatActions";
-import { useOpenDeskSidebarChat } from "./useOpenDeskSidebarChat";
+import { subagentTabMenuItem, useOpenDeskSidebarChat } from "./useOpenDeskSidebarChat";
 
 const DESK_ROW_ACTION_CLASS_NAME =
   "inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-subtle-foreground transition-colors duration-(--duration-fast) hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring max-md:size-8";
@@ -92,6 +94,7 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
   target,
   depth,
   selected,
+  subagent,
   notificationRowRef,
   preview,
   onActivate,
@@ -104,6 +107,7 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
   target: ThreadRouteTarget;
   depth: number;
   selected: boolean;
+  subagent: boolean;
   notificationRowRef?: RefCallback<HTMLLIElement> | undefined;
   preview: boolean;
   onActivate: () => void;
@@ -228,6 +232,12 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
     const owner = menuOwnership.claim();
     rowMenuOwner.current = owner;
     const items: ContextMenuItem[] = [];
+    const key = deskTabKey(target);
+    const tabItem =
+      subagent && metadata.exists && useDeskStore.getState().openPolicy === "tabs"
+        ? subagentTabMenuItem(deskSnapshot, key, uiLocale)
+        : null;
+    if (tabItem) items.push(tabItem);
     if (metadata.threadRef && metadata.exists) {
       items.push({ id: "rename", label: uiText("Rename chat…", undefined, undefined, uiLocale) });
     }
@@ -246,13 +256,23 @@ const DeskSidebarRow = memo(function DeskSidebarRow({
     const action = await readLocalApi()?.contextMenu.show(items, position);
     if (!menuOwnership.owns(owner) || rowMenuOwner.current !== owner) return;
     revokeMenu();
+    if (action === "pin-tab" || action === "unpin-tab") {
+      const live = useDeskStore.getState();
+      if (tabItem?.id !== action || live.desk !== deskSnapshot || live.openPolicy !== "tabs")
+        return;
+      if (action === "pin-tab") onKeepOpen();
+      else live.dispatch({ type: "unpinSubagent", key });
+      return;
+    }
     if (action === "focus-chat" && target.kind === "server" && metadata.exists) {
       const live = useDeskStore.getState();
       if (live.desk !== deskSnapshot || live.focusedThread !== focused) return;
-      // Nested group members may not have a tab yet. Keep a new tab without
-      // replacing a preview or selecting it in the layout under Focus.
-      if (!focused && !deskGroupForTab(deskSnapshot, deskTabKey(target)))
-        live.dispatch({ type: "open", target, activate: false });
+      // Focus accepts a live sidebar view. If this row is only a catalog
+      // link, admit it with its normal subagent behavior before focusing.
+      if (!focused && !deskGroupForView(deskSnapshot, key)) {
+        if (subagent) onActivate();
+        else live.dispatch({ type: "open", target, activate: false });
+      }
       live.focusThread(focused ? null : target.threadRef);
       return;
     }
@@ -567,7 +587,8 @@ const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
   const uiLocale = useUiLocale();
 
   const name = group.name;
-  const collapsed = group.tabs.length > 0 && group.sidebarCollapsed === true;
+  const viewCount = group.tabs.length + (group.sidebarView ? 1 : 0);
+  const collapsed = viewCount > 0 && group.sidebarCollapsed === true;
   const summaryId = useId();
   const disclosureLabel = collapsed
     ? uiText("Expand {value0}", { value0: name }, undefined, uiLocale)
@@ -659,7 +680,7 @@ const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
         <>
           {/* Keep disclosure separate from activation. An empty Desk has
               nothing to fold, so its first tab stop remains the group name. */}
-          {group.tabs.length > 0 ? (
+          {viewCount > 0 ? (
             <button
               type="button"
               aria-label={disclosureLabel}
@@ -705,7 +726,7 @@ const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
               <span className="sr-only">
                 {uiText(
                   "{count, plural, one {# chat} other {# chats}}",
-                  { count: group.tabs.length },
+                  { count: viewCount },
                   undefined,
                   uiLocale,
                 )}
@@ -715,7 +736,7 @@ const DeskSidebarGroupHeading = memo(function DeskSidebarGroupHeading({
                 data-desk-group-count
                 className={`pointer-events-none min-w-5 shrink-0 text-right text-2xs font-normal tabular-nums text-subtle-foreground transition-opacity duration-(--duration-fast) ${collapsed ? "" : "group-hover/desk-group:opacity-0 group-has-focus-visible/desk-group:opacity-0 [@media(hover:none)_and_(pointer:coarse)]:opacity-0"}`}
               >
-                {uiFormatNumber(group.tabs.length, undefined, uiLocale)}
+                {uiFormatNumber(viewCount, undefined, uiLocale)}
               </span>
             </span>
           </button>
@@ -765,13 +786,13 @@ export function DeskSidebar({
   const activeDraftId = useDeskStore((state) => state.activeDraftId);
   const focused = useDeskStore((state) => state.focusedThread);
   const dispatch = useDeskStore((state) => state.dispatch);
-  const openChat = useOpenDeskSidebarChat(onNavigate);
   const drafts = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
   const {
     index: threadGroupIndex,
     activeThreadKey: routeKey,
     notificationRowRef,
   } = useContext(SidebarThreadGroupContext);
+  const openChat = useOpenDeskSidebarChat(onNavigate, threadGroupIndex.nestedThreadKeys);
   const expandedGroupKeys = useUiStateStore((state) => state.expandedThreadGroupKeys);
   const setThreadGroupExpanded = useUiStateStore((state) => state.setThreadGroupExpanded);
   const panes = useMemo(
@@ -785,6 +806,7 @@ export function DeskSidebar({
     [desk.groups, desk.layout, desk.targets, drafts, threadGroupIndex],
   );
   const tabKeys = useMemo(() => panes.flatMap(({ group }) => group.tabs), [panes]);
+  const hasViews = panes.some(({ roots }) => roots.length > 0);
   // Keep the filter transient and local to the current environment. Scan
   // only while the user is choosing or using a filter. The normal sidebar
   // should not rerender on every shell update in a large workspace.
@@ -891,7 +913,8 @@ export function DeskSidebar({
   if (focused) {
     const target = { kind: "server" as const, threadRef: focused };
     const key = deskTabKey(target);
-    const group = deskGroupForTab(desk, key);
+    const group = deskGroupForView(desk, key);
+    const subagent = threadGroupIndex.nestedThreadKeys.has(scopedThreadKey(focused));
     return (
       <section
         aria-label={uiText("Desk open chats", undefined, undefined, uiLocale)}
@@ -906,6 +929,7 @@ export function DeskSidebar({
           target={target}
           depth={0}
           selected
+          subagent={subagent}
           notificationRowRef={
             scopedThreadKey(focused) === routeKey ? notificationRowRef : undefined
           }
@@ -914,7 +938,10 @@ export function DeskSidebar({
           deskSnapshot={desk}
           menuOwnership={menuOwnership}
           onActivate={() => onNavigate(target)}
-          onKeepOpen={() => dispatch({ type: "keepOpen", tabKey: key })}
+          onKeepOpen={() => {
+            if (subagent) openChat(target, false, group?.id);
+            else dispatch({ type: "keepOpen", tabKey: key });
+          }}
         />
       </section>
     );
@@ -954,7 +981,7 @@ export function DeskSidebar({
             onNewChat();
           }}
         />
-        {tabKeys.length > 0 || filtered ? (
+        {hasViews || filtered ? (
           <Menu open={filterOpen} onOpenChange={setFilterOpen}>
             <MenuTrigger
               render={
@@ -1024,7 +1051,7 @@ export function DeskSidebar({
                 <Button
                   variant="outline"
                   size="xs"
-                  className={tabKeys.length === 0 ? "ml-auto" : undefined}
+                  className={!hasViews ? "ml-auto" : undefined}
                   aria-label={uiText("Clear desk", undefined, undefined, uiLocale)}
                   disabled={!hasIdleViews}
                   onClick={clearIdleViews}
@@ -1048,7 +1075,7 @@ export function DeskSidebar({
         const groupId = group.id;
         const paneMatches = filtered?.filter((match) => match.groupId === groupId);
         if (paneMatches?.length === 0) return null;
-        const collapsed = !paneMatches && group.tabs.length > 0 && group.sidebarCollapsed === true;
+        const collapsed = !paneMatches && roots.length > 0 && group.sidebarCollapsed === true;
         const activeGroupKeys = sidebarGroupKeysContaining(threadGroupIndex, activeThreadKey);
         const openMember = (target: ThreadRouteTarget, preview: boolean) => {
           // A closed row is a catalog link. Check that its captured pane and
@@ -1074,7 +1101,11 @@ export function DeskSidebar({
           });
           const tabKey = draftTabKey ?? deskTabKey(target);
           const openTarget = desk.targets[tabKey];
-          if (openTarget && deskGroupForTab(desk, tabKey)) {
+          if (
+            openTarget &&
+            deskGroupForTab(desk, tabKey) &&
+            (draftTabKey || !threadGroupIndex.nestedThreadKeys.has(memberKey))
+          ) {
             if (!preview) dispatch({ type: "keepOpen", tabKey });
             dispatch({ type: "select", tabKey });
             onNavigate(openTarget);
@@ -1093,7 +1124,15 @@ export function DeskSidebar({
           activePathOnly: boolean,
         ): ReactNode => {
           const { target, threadKey, tabKey } = entry;
-          const selected = desk.activeGroupId === groupId && group.activeTabKey === tabKey;
+          const subagent =
+            target.kind === "server" &&
+            threadKey !== undefined &&
+            threadGroupIndex.nestedThreadKeys.has(threadKey);
+          const selected =
+            desk.activeGroupId === groupId &&
+            (group.sidebarView
+              ? activeThreadKey === threadKey
+              : tabKey !== undefined && group.activeTabKey === tabKey);
           const groups =
             !filtered && threadKey ? threadGroupIndex.groupsByOwnerKey.get(threadKey) : undefined;
           return (
@@ -1105,12 +1144,13 @@ export function DeskSidebar({
                 deskSnapshot={desk}
                 menuOwnership={menuOwnership}
                 selected={selected}
+                subagent={subagent}
                 notificationRowRef={
                   selected && threadKey === routeKey ? notificationRowRef : undefined
                 }
                 preview={tabKey !== undefined && group.previewTabKey === tabKey}
                 onActivate={() => {
-                  if (tabKey) {
+                  if (tabKey && !subagent) {
                     dispatch({ type: "select", tabKey });
                     onNavigate(target);
                   } else {
@@ -1119,7 +1159,7 @@ export function DeskSidebar({
                 }}
                 {...(tabKey ? { onClose: () => dispatch({ type: "close", tabKey }) } : {})}
                 onKeepOpen={() => {
-                  if (tabKey) dispatch({ type: "keepOpen", tabKey });
+                  if (tabKey && !subagent) dispatch({ type: "keepOpen", tabKey });
                   else openMember(target, false);
                 }}
               />
@@ -1208,7 +1248,7 @@ export function DeskSidebar({
                 selected={desk.activeGroupId === groupId}
                 onActivate={() => {
                   dispatch({ type: "activateGroup", groupId });
-                  const active = group.activeTabKey ? desk.targets[group.activeTabKey] : null;
+                  const active = deskVisibleTarget(desk, group);
                   if (active) onNavigate(active);
                 }}
                 onRename={(name) => {
@@ -1237,7 +1277,7 @@ export function DeskSidebar({
                     )}
               </SidebarMenuSub>
             ) : null}
-            {!collapsed && group.tabs.length === 0 ? (
+            {!collapsed && roots.length === 0 ? (
               <p className="px-3 py-1 text-xs text-subtle-foreground">
                 {uiText("No open chats", undefined, undefined, uiLocale)}
               </p>

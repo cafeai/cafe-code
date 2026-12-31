@@ -2,7 +2,7 @@ import type { CDPSession } from "@vitest/browser-playwright";
 import { selectWorkspaceEnvironment } from "../../environments/workspace";
 import "../../index.css";
 
-import { EnvironmentId, ThreadId, type ContextMenuItem } from "@cafecode/contracts";
+import { EnvironmentId, ThreadGroupId, ThreadId, type ContextMenuItem } from "@cafecode/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { cdp, page, userEvent } from "vitest/browser";
@@ -17,6 +17,7 @@ import {
 } from "../../deskModel";
 import { useDeskStore } from "../../deskStore";
 import type { ThreadRouteTarget } from "../../threadRoutes";
+import type { SidebarThreadSummary } from "../../types";
 import { type ThreadStatusPill } from "../Sidebar.logic";
 import { SidebarProvider } from "../ui/sidebar";
 import { browserInputPoint as browserPoint } from "../nativeInput.browser.fixture";
@@ -45,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   showSidebarTrigger: false,
   // Per-test client setting overrides over the shared defaults.
   settings: {} as Record<string, unknown>,
+  sidebarThreads: [] as readonly SidebarThreadSummary[],
   newChat: vi.fn(async () => {}),
   openInEditor: vi.fn(async () => undefined),
   openTerminal: vi.fn(async () => undefined),
@@ -105,9 +107,9 @@ vi.mock("../sidebar/ContentSidebarNewChatButton", async () => {
   };
 });
 vi.mock("../../environments/workspaceData", () => ({
-  // This layout fixture has no transcript inventory. Keep its real sidebar
-  // control isolated from backend bootstrap and unrelated chat subscriptions.
-  useWorkspaceSidebarThreads: () => [],
+  // Only expose the sidebar catalog needed to classify a linked chat. Keep
+  // the layout disconnected from real transcripts and server subscriptions.
+  useWorkspaceSidebarThreads: () => mocks.sidebarThreads,
 }));
 vi.mock("../../store", () => ({
   useStore: (selector: (state: object) => unknown) => selector({}),
@@ -127,6 +129,7 @@ vi.mock("../../uiStateStore", async () => {
     useUiStateStore: create(() => ({
       sessionRailDocked: true,
       pinnedThreadKeys: new Set<string>(),
+      threadLastVisitedAtById: {},
     })),
   };
 });
@@ -299,6 +302,7 @@ beforeEach(async () => {
   mocks.macPlatform = false;
   mocks.showSidebarTrigger = false;
   mocks.settings = {};
+  mocks.sidebarThreads = [];
   mocks.newChat.mockClear();
   mocks.openInEditor.mockClear();
   mocks.openTerminal.mockClear();
@@ -1122,6 +1126,58 @@ describe("Desk workspace navigation chrome", () => {
     } finally {
       await cleanup();
     }
+  });
+
+  it("opens a linked subagent without adding a tab until explicitly pinned", async (context) => {
+    const fixture = createScopedBrowserRender(context);
+    restoreFixture = fixture;
+    const groupId = ThreadGroupId.make("review");
+    const createdAt = "2026-11-10T00:00:00.000Z";
+    const owner: SidebarThreadSummary = {
+      id: ThreadId.make("one"),
+      environmentId,
+      projectId: null,
+      title: "Chat one",
+      interactionMode: "default",
+      session: null,
+      createdAt,
+      archivedAt: null,
+      latestTurn: null,
+      branch: null,
+      worktreePath: null,
+      latestUserMessageAt: null,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      hasActionableProposedPlan: false,
+      ownedGroups: [{ id: groupId, title: "Review", createdAt }],
+    };
+    mocks.sidebarThreads = [
+      owner,
+      { ...owner, id: ThreadId.make("two"), title: "Chat two", ownedGroups: [], groupId },
+    ];
+    // Simulate a link from outside Desk. Even when ordinary chats open in
+    // kept tabs, navigation must not silently pin an agent on the user's behalf.
+    mocks.settings = { chatClickBehavior: "open" };
+    useDeskStore.getState().dispatch({ type: "open", target: target("one") });
+    mocks.params = { environmentId, threadId: "two" };
+    const screen = await fixture.render(
+      <SidebarProvider defaultOpen={false}>
+        <DeskWorkspace />
+      </SidebarProvider>,
+    );
+    const parentTab = screen.getByRole("tab", { name: "Chat one", exact: true });
+    const memberTab = screen.getByRole("tab", { name: "Chat two", exact: true });
+    await expect.element(screen.getByText("Existing chat two", { exact: true })).toBeVisible();
+    await expect.element(parentTab).toBeVisible();
+    await expect.element(memberTab).not.toBeInTheDocument();
+    expect(mocks.params.threadId).toBe("two");
+    await fixture.run(() => screen.getByRole("button", { name: "Pin to tab bar" }).click());
+    await expect.element(memberTab).toHaveAttribute("aria-selected", "true");
+    await fixture.run(() => parentTab.click());
+    await expect.element(screen.getByText("Existing chat one", { exact: true })).toBeVisible();
+    await expect.element(memberTab).toBeVisible();
+    const restored = hydrateDesk(serializeDesk(useDeskStore.getState().desk), environmentId);
+    expect(restored.groups.g1?.tabs).toEqual([key("one"), key("two")]);
   });
 
   it("restores a current preview URL without making it a kept tab", async () => {

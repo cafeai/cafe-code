@@ -478,6 +478,20 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
   {
+    id: "chats.subagentTabBehavior",
+    path: "/settings/chat-threads",
+    kind: "setting",
+    title: (locale) => uiText("Subagent tab behavior", undefined, undefined, locale),
+    section: section.layout,
+    keywords: (locale) =>
+      uiText(
+        "subagent, agent group, sidebar only, preview tab, pin, desk",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
     id: "chats.taskAtrium",
     path: "/settings/chat-threads",
     kind: "setting",

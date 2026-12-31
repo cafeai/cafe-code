@@ -89,6 +89,7 @@ import { pluginDriverOptions } from "./providerDriverMeta";
 import { KeybindingsSettingsPanel } from "./KeybindingsSettings";
 import {
   AppearanceSettingsPanel,
+  ChatSettingsPanel,
   GeneralSettingsPanel,
   LanguageSettingsRow,
   ProviderSettingsPanel,
@@ -2103,6 +2104,37 @@ describe("settings panels", () => {
     await expect.element(ink).toBeChecked();
     expect(save).toHaveBeenLastCalledWith(
       expect.objectContaining({ enabledRenderPlugins: ["ink"] }),
+    );
+    expect(updateClientSettings).not.toHaveBeenCalled();
+  });
+
+  it("configures and resets subagent tabs on this device without changing other chat clicks", async (context) => {
+    const fixture = settingsFixture(context);
+    const desktopBridge = createDesktopBridgeStub();
+    const save = vi.fn().mockResolvedValue(undefined);
+    desktopBridge.setDevicePreferences = save;
+    window.desktopBridge = desktopBridge;
+    const { updateClientSettings } = installClientSettingsNativeApi(desktopBridge);
+    setServerConfigSnapshot(createBaseServerConfig());
+    await fixture.render(
+      <AppAtomRegistryProvider>
+        <ChatSettingsPanel />
+      </AppAtomRegistryProvider>,
+    );
+    const select = page.getByRole("combobox", { name: "Subagent tab behavior" });
+    await expect.element(select).toHaveTextContent("Sidebar only");
+    await fixture.input(() => select.click());
+    await fixture.input(() => page.getByRole("option", { name: "Always open as tab" }).click());
+    await expect.element(select).toHaveTextContent("Always open as tab");
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subagentTabBehavior: "open", chatClickBehavior: "preview" }),
+    );
+    await fixture.input(() =>
+      page.getByRole("button", { name: "Reset Subagent tab behavior to default" }).click(),
+    );
+    await expect.element(select).toHaveTextContent("Sidebar only");
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({ subagentTabBehavior: "sidebar" }),
     );
     expect(updateClientSettings).not.toHaveBeenCalled();
   });

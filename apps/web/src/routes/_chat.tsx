@@ -3,6 +3,7 @@ import { useEffect } from "react";
 
 import { getClientSettings } from "~/hooks/useSettings";
 import { useDeskStore } from "../deskStore";
+import { deskVisibleTarget } from "../deskModel";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { startNewLocalThreadFromContext } from "../lib/chatThreadActions";
@@ -44,8 +45,7 @@ function ChatRouteGlobalShortcuts() {
 
       if (command === "chat.focus" && !event.isComposing && getClientSettings().deskEnabled) {
         const { desk, focusedThread, focusThread, activeDraftId } = useDeskStore.getState();
-        const key = desk.groups[desk.activeGroupId]?.activeTabKey;
-        const target = key ? desk.targets[key] : null;
+        const target = deskVisibleTarget(desk, desk.groups[desk.activeGroupId]);
         if (
           desk.sidebarMode !== "desk" ||
           (!focusedThread && (activeDraftId || target?.kind !== "server"))

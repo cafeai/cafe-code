@@ -145,6 +145,24 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
     expect(getDevicePreferencesSnapshot().installedRenderPlugins).toEqual(installedRenderPlugins);
   });
 
+  it("keeps subagents in the sidebar on existing devices and remembers explicit choices independently", async () => {
+    localStorage.setItem(
+      DEVICE_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ chatClickBehavior: "open" }),
+    );
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot().subagentTabBehavior).toBe("sidebar");
+    for (const subagentTabBehavior of ["preview", "open", "sidebar"] as const) {
+      updateDevicePreferences({ subagentTabBehavior });
+      __resetDevicePreferencesForTests();
+      await hydrateDevicePreferences();
+      expect(getDevicePreferencesSnapshot()).toMatchObject({
+        chatClickBehavior: "open",
+        subagentTabBehavior,
+      });
+    }
+  });
+
   it("enables Celestial mode only from an explicit device choice across reloads", async () => {
     localStorage.setItem(
       CLIENT_SETTINGS_STORAGE_KEY,

@@ -57,6 +57,7 @@ export function getSettingsPageReset(
     focusHideSidebar: uiText("Hide sidebar in Focus", undefined, undefined, locale),
     showDeskTabs: uiText("Tab bar", undefined, undefined, locale),
     chatClickBehavior: uiText("Clicking a chat", undefined, undefined, locale),
+    subagentTabBehavior: uiText("Subagent tab behavior", undefined, undefined, locale),
     ambianceAtriumEnabled: uiText("Atrium button", undefined, undefined, locale),
     enableAssistantStreaming: uiText(
       "Show replies as they're written",

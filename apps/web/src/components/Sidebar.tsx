@@ -280,7 +280,7 @@ import {
 } from "../sidebarHiddenProjects";
 import { SidebarTriggerWithUnreadDot } from "./sidebar/unseenCompletions";
 import { DeskSidebar } from "./desk/DeskSidebar";
-import { useOpenDeskSidebarChat } from "./desk/useOpenDeskSidebarChat";
+import { subagentTabMenuItem, useOpenDeskSidebarChat } from "./desk/useOpenDeskSidebarChat";
 import { useDeskStore } from "../deskStore";
 import { deskTabKey } from "../deskModel";
 import { renameThread } from "../threadRename";
@@ -298,6 +298,44 @@ import {
   buildStandaloneCatalog,
   type StandaloneCatalogEntry,
 } from "./sidebar/standaloneNavigation.logic";
+
+/** Projects and standalone chats share the same local tab commands. A
+ * delayed native menu choice must still belong to the exact layout and a
+ * current group member, even across an environment change or unmount. */
+function useSubagentTabMenu(onOpen: (target: ThreadRouteTarget, preview?: boolean) => void) {
+  const uiLocale = useUiLocale();
+  const { index } = useContext(SidebarThreadGroupContext);
+  const members = useRef<ReadonlySet<string> | null>(null);
+  useLayoutEffect(() => {
+    members.current = index.nestedThreadKeys;
+    return () => {
+      members.current = null;
+    };
+  }, [index.nestedThreadKeys]);
+  return useCallback(
+    (threadRef: ScopedThreadRef) => {
+      const threadKey = scopedThreadKey(threadRef);
+      if (!members.current?.has(threadKey)) return null;
+      const { desk, openPolicy } = useDeskStore.getState();
+      if (openPolicy !== "tabs" || threadRef.environmentId !== desk.environmentId) return null;
+      const target = { kind: "server" as const, threadRef };
+      const key = deskTabKey(target);
+      const item = subagentTabMenuItem(desk, key, uiLocale);
+      return {
+        item,
+        run: () => {
+          const live = useDeskStore.getState();
+          if (live.desk !== desk || live.openPolicy !== "tabs" || !members.current?.has(threadKey))
+            return;
+          if (item.id === "pin-tab") onOpen(target, false);
+          else live.dispatch({ type: "unpinSubagent", key });
+        },
+      };
+    },
+    [onOpen, uiLocale],
+  );
+}
+
 const SIDEBAR_SORT_LABELS: Record<SidebarProjectSortOrder, string> = {
   get updated_at() {
     return uiText("Last user message");
@@ -1336,6 +1374,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
     },
     [onOpen, rangeSelectTo, toggleSelection],
   );
+  const getTabMenu = useSubagentTabMenu(onOpen);
   const handleThreadContextMenu = useCallback(
     async (threadRef: ScopedThreadRef, position: { x: number; y: number }) => {
       const api = readLocalApi();
@@ -1343,6 +1382,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
       if (!api || !thread) return;
       const running = chatIsWorking(thread);
       const pinned = useUiStateStore.getState().pinnedThreadKeys.has(scopedThreadKey(threadRef));
+      const tabMenu = getTabMenu(threadRef);
       const duplicateAvailable =
         canDuplicateThread(thread) && !isThreadDuplicationPending(threadRef);
       const action = await api.contextMenu.show(
@@ -1355,6 +1395,7 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
           pinned
             ? { id: "unpin", label: uiText("Unpin chat", undefined, undefined, uiLocale) }
             : { id: "pin", label: uiText("Pin chat", undefined, undefined, uiLocale) },
+          ...(tabMenu ? [tabMenu.item] : []),
           {
             id: "edit-metadata",
             label: uiText("Edit metadata…", undefined, undefined, uiLocale),
@@ -1383,6 +1424,10 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         ],
         position,
       );
+      if (tabMenu && action === tabMenu.item.id) {
+        tabMenu.run();
+        return;
+      }
       if (action === "pin" || action === "unpin") {
         const key = scopedThreadKey(threadRef);
         if (rowsByKeyRef.current.has(key))
@@ -1410,7 +1455,15 @@ export const SidebarStandaloneChats = memo(function SidebarStandaloneChats({
         await attemptDeleteThread(threadRef);
       }
     },
-    [attemptArchiveThread, attemptDeleteThread, beginRename, duplicateThread, rowsByKey, uiLocale],
+    [
+      attemptArchiveThread,
+      attemptDeleteThread,
+      beginRename,
+      duplicateThread,
+      getTabMenu,
+      rowsByKey,
+      uiLocale,
+    ],
   );
   const handleLocalMultiSelectContextMenu = useCallback(
     async (position: { x: number; y: number }) => {
@@ -2604,8 +2657,10 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     ],
   );
 
-  const navigateToThread = useCallback(
-    (threadRef: ScopedThreadRef) => {
+  const navigateToProjectTarget = useCallback(
+    (target: ThreadRouteTarget) => {
+      if (target.kind !== "server") return;
+      const { threadRef } = target;
       if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
         clearSelection();
       }
@@ -2620,6 +2675,24 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
     },
     [clearSelection, isMobile, router, setOpenMobile, setSelectionAnchor],
   );
+  const openSubagent = useOpenDeskSidebarChat(
+    navigateToProjectTarget,
+    threadGroupIndex.nestedThreadKeys,
+  );
+  const getTabMenu = useSubagentTabMenu(openSubagent);
+  const navigateToThread = useCallback(
+    (threadRef: ScopedThreadRef, preview = true) => {
+      const target = { kind: "server" as const, threadRef };
+      if (threadGroupIndex.nestedThreadKeys.has(scopedThreadKey(threadRef))) {
+        openSubagent(target, preview);
+        return;
+      }
+      if (!preview || getClientSettings().chatClickBehavior === "open")
+        useDeskStore.getState().dispatch({ type: "open", target });
+      navigateToProjectTarget(target);
+    },
+    [navigateToProjectTarget, openSubagent, threadGroupIndex.nestedThreadKeys],
+  );
 
   const handleThreadClick = useCallback(
     (
@@ -2631,7 +2704,6 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       const isModClick = isMac ? event.metaKey : event.ctrlKey;
       const isShiftClick = event.shiftKey;
       const threadKey = scopedThreadKey(threadRef);
-      const currentSelectionCount = useThreadSelectionStore.getState().selectedThreadKeys.size;
 
       if (isModClick) {
         event.preventDefault();
@@ -2645,29 +2717,9 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
         return;
       }
 
-      if (currentSelectionCount > 0) {
-        clearSelection();
-      }
-      setSelectionAnchor(threadKey);
-      if (isMobile) {
-        setOpenMobile(false);
-      }
-      if (event.detail >= 2 || getClientSettings().chatClickBehavior === "open")
-        useDeskStore.getState().dispatch({ type: "open", target: { kind: "server", threadRef } });
-      void router.navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(threadRef),
-      });
+      navigateToThread(threadRef, event.detail < 2);
     },
-    [
-      clearSelection,
-      isMobile,
-      rangeSelectTo,
-      router,
-      setOpenMobile,
-      setSelectionAnchor,
-      toggleThreadSelection,
-    ],
+    [navigateToThread, rangeSelectTo, toggleThreadSelection],
   );
 
   const handleMultiSelectContextMenu = onMultiSelectContextMenu;
@@ -3029,18 +3081,24 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       if (!thread) return;
       const duplicateAvailable =
         canDuplicateThread(thread) && !isThreadDuplicationPending(threadRef);
+      const tabMenu = getTabMenu(threadRef);
+      const items = uiPresentation.buildSidebarThreadContextMenuItems({
+        pinned: useUiStateStore.getState().pinnedThreadKeys.has(threadKey),
+        ownsGroups: Boolean(thread.ownedGroups?.length),
+        debugEnabled: desktopDebugEnabled,
+        repairRunning: threadRepairDialog?.phase === "running",
+        forkDisabled: !duplicateAvailable,
+        moveDisabled: !canMoveThread(thread),
+      });
       const clicked = await api.contextMenu.show(
-        uiPresentation.buildSidebarThreadContextMenuItems({
-          pinned: useUiStateStore.getState().pinnedThreadKeys.has(threadKey),
-          ownsGroups: Boolean(thread.ownedGroups?.length),
-          debugEnabled: desktopDebugEnabled,
-          repairRunning: threadRepairDialog?.phase === "running",
-          forkDisabled: !duplicateAvailable,
-          moveDisabled: !canMoveThread(thread),
-        }),
+        tabMenu ? [tabMenu.item, ...items] : items,
         position,
       );
 
+      if (tabMenu && clicked === tabMenu.item.id) {
+        tabMenu.run();
+        return;
+      }
       if (clicked === "pin" || clicked === "unpin") {
         if (sidebarThreadByKeyRef.current.has(threadKey))
           useUiStateStore.getState().setThreadPinned(threadKey, clicked === "pin");
@@ -3106,6 +3164,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
       beginRename,
       desktopDebugEnabled,
       duplicateThread,
+      getTabMenu,
       moveThreadsToTrash,
       startThreadRepair,
       threadRepairDialog?.phase,
@@ -3264,13 +3323,7 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
           chats={props.chats}
           initialView={historyView}
           onClose={() => setHistoryView(null)}
-          onOpen={(threadRef) => {
-            if (getClientSettings().chatClickBehavior === "open")
-              useDeskStore
-                .getState()
-                .dispatch({ type: "open", target: { kind: "server", threadRef } });
-            navigateToThread(threadRef);
-          }}
+          onOpen={navigateToThread}
         />
       ) : null}
 
@@ -4736,7 +4789,10 @@ export default function Sidebar() {
         );
       });
   }, [clearSelection, handleNewStandaloneChat, isMobile, setOpenMobile, remoteWorkspace, uiLocale]);
-  const openStandaloneTarget = useOpenDeskSidebarChat(navigateToDeskTarget);
+  const openStandaloneTarget = useOpenDeskSidebarChat(
+    navigateToDeskTarget,
+    threadGroupIndex.nestedThreadKeys,
+  );
 
   const projectDnDSensors = useSensors(
     useSensor(MouseSensor, {
@@ -5210,9 +5266,10 @@ export default function Sidebar() {
           traversalDirection !== null
             ? resolveAdjacentThreadId({
                 threadIds: tabs,
-                currentThreadId: routeTarget
-                  ? deskTabKey(routeTarget)
-                  : (group?.activeTabKey ?? null),
+                currentThreadId:
+                  routeTarget && !group?.sidebarView
+                    ? deskTabKey(routeTarget)
+                    : (group?.activeTabKey ?? null),
                 direction: traversalDirection,
               })
             : jumpIndex !== null
@@ -5269,7 +5326,12 @@ export default function Sidebar() {
 
         event.preventDefault();
         event.stopPropagation();
-        navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
+        const threadRef = scopeThreadRef(targetThread.environmentId, targetThread.id);
+        if (visibleInputs.threadGroupIndex.nestedThreadKeys.has(targetThreadKey)) {
+          openStandaloneTarget({ kind: "server", threadRef });
+        } else {
+          navigateToThread(threadRef);
+        }
         return;
       }
     };
@@ -5288,6 +5350,7 @@ export default function Sidebar() {
     keybindings,
     navigateToDeskTarget,
     navigateToThread,
+    openStandaloneTarget,
     platform,
     routeThreadKey,
     routeTarget,

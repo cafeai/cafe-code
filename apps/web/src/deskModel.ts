@@ -1,6 +1,7 @@
 import type {
   EnvironmentId,
   ScopedThreadRef,
+  SubagentTabBehavior,
   ThreadId,
   WorkspaceDeskGroup,
   WorkspaceDeskLayout,
@@ -17,6 +18,9 @@ export interface DeskGroup {
   readonly name: string;
   readonly tabs: readonly string[];
   readonly activeTabKey: string | null;
+  /** The selected tab stays underneath this local, replaceable chat. In
+   * particular, sending in this chat cannot accidentally keep a tab open. */
+  readonly sidebarView?: Extract<ThreadRouteTarget, { kind: "server" }>;
   /** One temporary chat per pane. Excluded from saved navigation and history. */
   readonly previewTabKey?: string;
   /** Null inherits the pre-Desk global preference until this group is pinned
@@ -52,6 +56,8 @@ export interface DeskState {
   readonly focusedGroupId: string | null;
   readonly sidebarMode: "desk" | "projects";
   readonly closed: readonly ClosedDeskTab[];
+  /** Kept server tabs explicitly pinned by the user, separate from favorites. */
+  readonly pinnedSubagentKeys?: readonly string[];
   readonly nextId: number;
 }
 
@@ -64,7 +70,10 @@ export type DeskAction =
       /** Background first-send promotion must not select another editor. */
       readonly activate?: boolean;
       readonly preview?: boolean;
+      readonly subagent?: SubagentTabBehavior | "pin";
     }
+  | { readonly type: "unpinSubagent"; readonly key: string }
+  | { readonly type: "syncSubagents"; readonly keys: ReadonlySet<string> }
   | { readonly type: "keepOpen"; readonly tabKey: string }
   | { readonly type: "dismissPreview"; readonly groupId: string }
   | { readonly type: "select"; readonly tabKey: string }
@@ -160,6 +169,38 @@ export function deskGroupIds(layout: DeskLayout): string[] {
 
 export function deskGroupForTab(state: DeskState, tabKey: string): DeskGroup | undefined {
   return Object.values(state.groups).find((group) => group.tabs.includes(tabKey));
+}
+
+/** Navigation, Focus and presence follow the chat on screen. Structural
+ * operations such as drag, close and undo continue to use only real tabs. */
+export function deskVisibleTarget(state: DeskState, group: DeskGroup | undefined) {
+  return (
+    group?.sidebarView ?? (group?.activeTabKey ? ownTarget(state, group.activeTabKey) : undefined)
+  );
+}
+
+export function deskGroupForView(state: DeskState, key: string): DeskGroup | undefined {
+  return (
+    deskGroupForTab(state, key) ??
+    Object.values(state.groups).find(
+      (group) => group.sidebarView && deskTabKey(group.sidebarView) === key,
+    )
+  );
+}
+
+function withoutSidebarView(group: DeskGroup): DeskGroup {
+  if (!group.sidebarView) return group;
+  const { sidebarView: _view, ...rest } = group;
+  return rest;
+}
+
+function withoutSidebarViews(state: DeskState, groupId?: string): DeskState {
+  for (const group of Object.values(state.groups)) {
+    if (group.sidebarView && (groupId === undefined || group.id === groupId)) {
+      state = { ...state, groups: { ...state.groups, [group.id]: withoutSidebarView(group) } };
+    }
+  }
+  return state;
 }
 
 function ownGroup(state: DeskState, id: string): DeskGroup | undefined {
@@ -275,7 +316,7 @@ function dismissPreview(state: DeskState, groupId: string): DeskState {
 
 function withTab(group: DeskGroup, tabKey: string, index: number): DeskGroup {
   return {
-    ...group,
+    ...withoutSidebarView(group),
     tabs: [...group.tabs.slice(0, index), tabKey, ...group.tabs.slice(index)],
     activeTabKey: tabKey,
   };
@@ -285,7 +326,13 @@ function withTab(group: DeskGroup, tabKey: string, index: number): DeskGroup {
  * surface. Focus follows the actual surviving group, never a detached leaf. */
 function collapseEmpty(state: DeskState, groupId: string): DeskState {
   const group = ownGroup(state, groupId);
-  if (!group || group.tabs.length > 0 || Object.keys(state.groups).length === 1) return state;
+  if (
+    !group ||
+    group.sidebarView ||
+    group.tabs.length > 0 ||
+    Object.keys(state.groups).length === 1
+  )
+    return state;
   let replacement: string | null = null;
   const layout = mapLayout(state.layout, (node) => {
     if (node.kind !== "split") return node;
@@ -314,10 +361,17 @@ function collapseEmpty(state: DeskState, groupId: string): DeskState {
 
 /** Keep target metadata only while open or in the bounded reopen history. */
 function pruneTargets(state: DeskState): DeskState {
-  const retained = new Set([
-    ...Object.values(state.groups).flatMap((group) => group.tabs),
-    ...state.closed.map((entry) => entry.tabKey),
-  ]);
+  const retained = new Set(Object.values(state.groups).flatMap((group) => group.tabs));
+  // A closed chat can remain in undo history. Its old pin cannot survive
+  // closure or be inherited by an alias during a draft identity change.
+  if (state.pinnedSubagentKeys) {
+    const pins = state.pinnedSubagentKeys.filter((key) => retained.has(key));
+    if (!pins.length || pins.length !== state.pinnedSubagentKeys.length) {
+      const { pinnedSubagentKeys: _pins, ...rest } = state;
+      state = pins.length ? { ...rest, pinnedSubagentKeys: pins } : rest;
+    }
+  }
+  for (const entry of state.closed) retained.add(entry.tabKey);
   const entries = Object.entries(state.targets).filter(([key]) => retained.has(key));
   return entries.length === Object.keys(state.targets).length
     ? state
@@ -327,6 +381,10 @@ function pruneTargets(state: DeskState): DeskState {
 function selectTab(state: DeskState, tabKey: string): DeskState {
   let group = deskGroupForTab(state, tabKey);
   if (!group) return state;
+  if (group.sidebarView) {
+    state = withoutSidebarViews(state, group.id);
+    group = ownGroup(state, group.id)!;
+  }
   if (group.previewTabKey && group.previewTabKey !== tabKey) {
     state = dismissPreview(state, group.id);
     group = ownGroup(state, group.id)!;
@@ -380,7 +438,8 @@ export function canSplitDeskGroup(
   return (
     source.tabs.length > 0 &&
     (source.tabs.length === 1
-      ? source.id !== target.id
+      ? source.id !== target.id &&
+        (!source.sidebarView || Object.keys(state.groups).length < DESK_LIMITS.panes)
       : Object.keys(state.groups).length < DESK_LIMITS.panes) &&
     Number.isSafeInteger(state.nextId) &&
     state.nextId > 0 &&
@@ -437,17 +496,87 @@ function replaceTargetIdentity(
   return pruneTargets({ ...next, targets: { ...next.targets, [newKey]: target }, closed });
 }
 
+/** Retire a tab without archiving its thread, affecting provider activity or
+ * populating undo history. Preserve what each pane is currently displaying. */
+function returnToSidebar(state: DeskState, key: string): DeskState {
+  const group = deskGroupForTab(state, key);
+  const target = ownTarget(state, key);
+  if (!group || target?.kind !== "server") return state;
+  if (!group.sidebarView && group.activeTabKey === key) {
+    state = {
+      ...state,
+      groups: { ...state.groups, [group.id]: { ...group, sidebarView: target } },
+    };
+  }
+  return closeTabs(state, [key], false);
+}
+
 /** Pure transitions never stop/archive/delete a thread, submit input, or clear
  * its composer. Opening an already-open identity selects its existing pane. */
 export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
   switch (action.type) {
+    case "syncSubagents": {
+      // The caller supplies only members of resolved, live groups. Avoid
+      // guessing from names, provider types or orphaned parent IDs on upgrade.
+      const pinned = new Set(state.pinnedSubagentKeys);
+      for (const group of Object.values(state.groups)) {
+        for (const key of group.tabs) {
+          if (action.keys.has(key) && !pinned.has(key)) state = returnToSidebar(state, key);
+        }
+      }
+      return state;
+    }
+    case "unpinSubagent":
+      return state.pinnedSubagentKeys?.includes(action.key)
+        ? returnToSidebar(state, action.key)
+        : state;
     case "open": {
       const target = decodeTarget(action.target, state.environmentId);
       let group = ownGroup(state, action.groupId ?? state.activeGroupId);
       if (!target || !group) return state;
       const tabKey = deskTabKey(target);
+      const owner = deskGroupForView(state, tabKey);
+      const pinned = state.pinnedSubagentKeys?.includes(tabKey);
+      if (
+        owner?.sidebarView &&
+        deskTabKey(owner.sidebarView) === tabKey &&
+        action.activate === false
+      )
+        return state;
+      if (target.kind === "server" && action.activate !== false) {
+        // Never mount the same child in two panes. A repeated click activates
+        // its current pane, even if the request came from a different group.
+        if (owner) group = owner;
+        if (action.subagent === "sidebar" && !pinned) {
+          if (group.tabs.includes(tabKey)) {
+            state = returnToSidebar(state, tabKey);
+            group = ownGroup(state, group.id)!;
+          }
+          if (
+            group.sidebarView &&
+            deskTabKey(group.sidebarView) === tabKey &&
+            state.activeGroupId === group.id
+          )
+            return state;
+          return {
+            ...state,
+            groups: { ...state.groups, [group.id]: { ...group, sidebarView: target } },
+            activeGroupId: group.id,
+            focusedGroupId: state.focusedGroupId === null ? null : group.id,
+          };
+        }
+        if (action.subagent === "pin" && !pinned) {
+          // Let ordinary tab admission enforce the size budget first. A
+          // rejected pin must leave the temporary conversation intact.
+          const next = reduceDesk(state, { type: "open", target, groupId: group.id });
+          if (!deskGroupForTab(next, tabKey)) return state;
+          return { ...next, pinnedSubagentKeys: [...(next.pinnedSubagentKeys ?? []), tabKey] };
+        }
+      }
       const preview =
-        action.preview === true && target.kind === "server" && action.activate !== false;
+        (action.subagent ? action.subagent === "preview" : action.preview === true) &&
+        target.kind === "server" &&
+        action.activate !== false;
       if (deskGroupForTab(state, tabKey)) {
         const next = preview ? state : keepTab(state, tabKey);
         return action.activate === false ? next : selectTab(next, tabKey);
@@ -472,7 +601,12 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
           [group.id]: {
             ...withTab(group, tabKey, preview ? index : group.tabs.length),
             ...(preview ? { previewTabKey: tabKey } : {}),
-            ...(action.activate === false ? { activeTabKey: group.activeTabKey ?? tabKey } : {}),
+            ...(action.activate === false
+              ? {
+                  activeTabKey: group.activeTabKey ?? tabKey,
+                  ...(group.sidebarView ? { sidebarView: group.sidebarView } : {}),
+                }
+              : {}),
           },
         },
         targets: { ...state.targets, [tabKey]: target },
@@ -487,7 +621,7 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
     case "keepOpen":
       return keepTab(state, action.tabKey);
     case "dismissPreview":
-      return dismissPreview(state, action.groupId);
+      return dismissPreview(withoutSidebarViews(state, action.groupId), action.groupId);
     case "select":
       return selectTab(state, action.tabKey);
     case "activateGroup": {
@@ -513,12 +647,20 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
       return closeTabs(state, keys);
     }
     case "closeGroup":
-      return closeTabs(state, ownGroup(state, action.groupId)?.tabs ?? []);
+      return collapseEmpty(
+        closeTabs(
+          withoutSidebarViews(state, action.groupId),
+          ownGroup(state, action.groupId)?.tabs ?? [],
+        ),
+        action.groupId,
+      );
     case "closeAll":
-      return closeTabs(
-        state,
+      state = closeTabs(
+        withoutSidebarViews(state),
         deskGroupIds(state.layout).flatMap((id) => ownGroup(state, id)?.tabs ?? []),
       );
+      for (const id of deskGroupIds(state.layout)) state = collapseEmpty(state, id);
+      return state;
     case "reopen": {
       const entry = state.closed.at(-1);
       const target = entry ? ownTarget(state, entry.tabKey) : undefined;
@@ -674,7 +816,7 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
           ...state,
           groups: {
             ...state.groups,
-            [source.id]: { ...source, tabs: [], activeTabKey: null },
+            [source.id]: { ...withoutSidebarView(source), tabs: [], activeTabKey: null },
             [target.id]: {
               ...withoutPreviewMarker(target),
               tabs: [...target.tabs, ...source.tabs],
@@ -757,6 +899,11 @@ export function reduceDesk(state: DeskState, action: DeskAction): DeskState {
           return target ? [deskTabKey(target)] : [];
         }),
       );
+      for (const group of Object.values(state.groups)) {
+        if (group.sidebarView && !known.has(deskTabKey(group.sidebarView))) {
+          state = collapseEmpty(withoutSidebarViews(state, group.id), group.id);
+        }
+      }
       const stale = Object.values(state.groups)
         .flatMap((group) => group.tabs)
         .filter((key) => !known.has(key));
@@ -808,7 +955,13 @@ export function reduceDeskWithPolicy(
       return reduceDesk(
         state,
         action.target.kind === "server" && action.activate !== false
-          ? { ...action, preview: true }
+          ? {
+              ...action,
+              preview: true,
+              ...(action.subagent && action.subagent !== "sidebar"
+                ? { subagent: "preview" as const }
+                : {}),
+            }
           : action,
       );
     case "promoteDraft": {
@@ -919,6 +1072,19 @@ export function hydrateDesk(raw: string | null, environmentId: EnvironmentId): D
       };
       greatestId = Math.max(greatestId, Number(id.slice(1)));
     }
+    // Treat legacy layouts as having no explicit pins. Ignore an invalid
+    // annotation as a whole without discarding unrelated tabs or panes.
+    const pins = value.pinnedSubagentKeys;
+    const pinnedSubagentKeys =
+      Array.isArray(pins) &&
+      pins.length <= open.size &&
+      pins.every(
+        (key): key is string =>
+          typeof key === "string" && open.has(key) && targets[key]?.kind === "server",
+      ) &&
+      new Set(pins).size === pins.length
+        ? pins
+        : [];
     const leaves = new Set<string>();
     const splits = new Set<string>();
     let nodes = 0;
@@ -1003,6 +1169,7 @@ export function hydrateDesk(raw: string | null, environmentId: EnvironmentId): D
       focusedGroupId: value.focusedGroupId as string | null,
       sidebarMode: value.sidebarMode as DeskState["sidebarMode"],
       closed,
+      ...(pinnedSubagentKeys.length ? { pinnedSubagentKeys } : {}),
       nextId: value.nextId as number,
     });
   } catch {
@@ -1014,7 +1181,7 @@ export function serializeDesk(desk: DeskState): string {
   const previews = Object.values(desk.groups).flatMap((group) =>
     group.previewTabKey ? [group.previewTabKey] : [],
   );
-  let saved = closeTabs(desk, previews, false);
+  let saved = closeTabs(withoutSidebarViews(desk), previews, false);
   // An active pending editor can keep a pane whose preview was dismissed.
   // Only persisted navigation collapses that empty pane; editor ownership stays live.
   for (const groupId of deskGroupIds(saved.layout)) saved = collapseEmpty(saved, groupId);
@@ -1055,7 +1222,7 @@ function fromWorkspaceDeskLayout(layout: WorkspaceDeskLayout): DeskLayout {
 
 /**
  * Extracts the server-synced structural slice of Desk (groups, ordered server
- * thread tabs, split layout, nextId) while keeping device-local viewport state
+ * thread tabs, explicit pins, split layout, nextId) while keeping device-local viewport state
  * (`activeGroupId`, `activeTabKey`, `focusedGroupId`, `previewTabKey`, `draft:`
  * tabs, `sessionRailDocked`, `sidebarCollapsed`, `sidebarMode`, `closed`) strictly local.
  */
@@ -1063,11 +1230,13 @@ export function toWorkspaceDeskState(desk: DeskState, revision: number): Workspa
   const previews = Object.values(desk.groups).flatMap((group) =>
     group.previewTabKey ? [group.previewTabKey] : [],
   );
-  let normalized = closeTabs(desk, previews, false);
+  let normalized = closeTabs(withoutSidebarViews(desk), previews, false);
   for (const groupId of deskGroupIds(normalized.layout)) {
     normalized = collapseEmpty(normalized, groupId);
   }
   const groups: Record<string, WorkspaceDeskGroup> = {};
+  const pinnedKeys = new Set(normalized.pinnedSubagentKeys);
+  const pinnedSubagentIds: ThreadId[] = [];
   for (const groupId of deskGroupIds(normalized.layout)) {
     const group = ownGroup(normalized, groupId);
     if (!group) continue;
@@ -1080,6 +1249,9 @@ export function toWorkspaceDeskState(desk: DeskState, revision: number): Workspa
           target.threadRef.environmentId === normalized.environmentId)
       ) {
         threadIds.push(target.threadRef.threadId);
+        // Derive this set from the actual projected tabs, so a preview, a
+        // draft or a closed tab can never be promoted by a stale annotation.
+        if (pinnedKeys.has(tabKey)) pinnedSubagentIds.push(target.threadRef.threadId);
       }
     }
     groups[groupId] = {
@@ -1091,6 +1263,7 @@ export function toWorkspaceDeskState(desk: DeskState, revision: number): Workspa
   return {
     revision,
     groups,
+    ...(pinnedSubagentIds.length ? { pinnedSubagentIds } : {}),
     layout: toWorkspaceDeskLayout(normalized.layout),
     nextId: normalized.nextId,
   };
@@ -1117,6 +1290,10 @@ export function areWorkspaceDeskStructuresEqual(
 ): boolean {
   if (left.nextId !== right.nextId) return false;
   if (!areWorkspaceLayoutsEqual(left.layout, right.layout)) return false;
+  // Only membership matters. Pin order has no effect on tab order.
+  const leftPins = new Set(left.pinnedSubagentIds);
+  const rightPins = right.pinnedSubagentIds ?? [];
+  if (leftPins.size !== rightPins.length || rightPins.some((id) => !leftPins.has(id))) return false;
   const leftIds = Object.keys(left.groups);
   const rightIds = Object.keys(right.groups);
   if (leftIds.length !== rightIds.length) return false;
@@ -1142,6 +1319,20 @@ export function hasNonDefaultWorkspaceDeskStructure(desk: DeskState): boolean {
   return only.threadIds.length > 0 || only.name !== "Main";
 }
 
+/** A sidebar-only view belongs to its original pane. Recheck after the
+ * complete merge (and again after conflict resolution) so a tab in any
+ * pane takes precedence, and a closed pane never displaces a sibling. */
+function retainLocalSidebarViews(local: DeskState, merged: DeskState): DeskState {
+  let next = merged;
+  for (const { id, sidebarView } of Object.values(local.groups)) {
+    if (!sidebarView || sidebarView.threadRef.environmentId !== merged.environmentId) continue;
+    const group = ownGroup(next, id);
+    if (!group || group.sidebarView || deskGroupForTab(next, deskTabKey(sidebarView))) continue;
+    next = { ...next, groups: { ...next.groups, [id]: { ...group, sidebarView } } };
+  }
+  return next;
+}
+
 /**
  * Merges a server-authoritative `WorkspaceDeskState` into the local `DeskState`,
  * replacing synced groups/tabs/split layout while preserving device-local
@@ -1151,6 +1342,27 @@ export function hasNonDefaultWorkspaceDeskStructure(desk: DeskState): boolean {
 export function mergeWorkspaceDeskState(local: DeskState, remote: WorkspaceDeskState): DeskState {
   const environmentId = local.environmentId;
   if (environmentId === null) return local;
+
+  // Empty view-only panes collapse in the projected layout. An echo of
+  // that projection must not close those panes while they are being read.
+  // Older servers may also echo our exact layout without the pin field.
+  // In that case keep the local pins until an explicit list or layout
+  // change arrives. Closing a tab always removes its corresponding pin.
+  if (
+    (remote.pinnedSubagentIds === undefined && local.pinnedSubagentKeys?.length) ||
+    Object.values(local.groups).some((group) => group.sidebarView && !group.tabs.length)
+  ) {
+    const projected = toWorkspaceDeskState(local, 0);
+    if (
+      areWorkspaceDeskStructuresEqual(
+        remote.pinnedSubagentIds === undefined
+          ? { ...projected, pinnedSubagentIds: [] }
+          : projected,
+        remote,
+      )
+    )
+      return local;
+  }
 
   const remoteLayout = fromWorkspaceDeskLayout(remote.layout);
   const leafIds = deskGroupIds(remoteLayout);
@@ -1233,7 +1445,11 @@ export function mergeWorkspaceDeskState(local: DeskState, remote: WorkspaceDeskS
       ? local.focusedGroupId
       : null;
 
-  return pruneTargets({
+  const pinnedSubagentKeys = (remote.pinnedSubagentIds ?? [])
+    .map((threadId) => deskTabKey({ kind: "server", threadRef: { environmentId, threadId } }))
+    .filter((key) => serverTabKeys.has(key));
+
+  const merged = pruneTargets({
     environmentId,
     groups,
     targets,
@@ -1242,8 +1458,10 @@ export function mergeWorkspaceDeskState(local: DeskState, remote: WorkspaceDeskS
     focusedGroupId,
     sidebarMode: local.sidebarMode,
     closed,
+    ...(pinnedSubagentKeys.length ? { pinnedSubagentKeys } : {}),
     nextId: Math.max(local.nextId, remote.nextId),
   });
+  return retainLocalSidebarViews(local, merged);
 }
 
 /**
@@ -1296,7 +1514,10 @@ export function rebaseWorkspaceDeskState(
       group.previewTabKey ? [group.previewTabKey] : [],
     ),
   );
-  const localActiveKey = local.groups[local.activeGroupId]?.activeTabKey ?? null;
+  const localActiveGroup = local.groups[local.activeGroupId];
+  // A tab behind the sidebar view may have moved to a different pane.
+  // Don't follow that background tab away from the pane being read.
+  const localActiveKey = localActiveGroup?.sidebarView ? null : localActiveGroup?.activeTabKey;
 
   // Re-apply locally added or kept (e.g. promoted from preview) server tabs.
   const fallbackGroupId = deskGroupIds(rebased.layout)[0] ?? rebased.activeGroupId;
@@ -1347,5 +1568,28 @@ export function rebaseWorkspaceDeskState(
     }
   }
 
-  return pruneTargets(rebased);
+  // Reapply only pin changes made locally since the common base. Unchanged
+  // pins follow the server, and a remotely closed tab stays closed even
+  // when it was locally pinned in the meantime.
+  const basePins = new Set(base.pinnedSubagentIds);
+  const localPins = new Set(localProjected.pinnedSubagentIds);
+  const remotePins = new Set(remote.pinnedSubagentIds);
+  const pinnedSubagentKeys: string[] = [];
+  for (const group of Object.values(rebased.groups)) {
+    for (const key of group.tabs) {
+      const target = ownTarget(rebased, key);
+      if (key === group.previewTabKey || target?.kind !== "server") continue;
+      const id = target.threadRef.threadId;
+      const changed = localPins.has(id) !== basePins.has(id);
+      if (changed ? localPins.has(id) : remotePins.has(id)) pinnedSubagentKeys.push(key);
+    }
+  }
+  const { pinnedSubagentKeys: _previousPins, ...withoutPins } = rebased;
+  return retainLocalSidebarViews(
+    local,
+    pruneTargets({
+      ...withoutPins,
+      ...(pinnedSubagentKeys.length ? { pinnedSubagentKeys } : {}),
+    }),
+  );
 }

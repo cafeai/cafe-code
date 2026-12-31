@@ -331,6 +331,12 @@ export const ChatClickBehavior = Schema.Literals(["preview", "open"]);
 export type ChatClickBehavior = typeof ChatClickBehavior.Type;
 export const DEFAULT_CHAT_CLICK_BEHAVIOR: ChatClickBehavior = "preview";
 
+// Grouped chats have their own device-local opening policy. Keeping this out
+// of ClientSettingsSchema prevents legacy server settings from selecting it.
+export const SubagentTabBehavior = Schema.Literals(["sidebar", "preview", "open"]);
+export type SubagentTabBehavior = typeof SubagentTabBehavior.Type;
+export const DEFAULT_SUBAGENT_TAB_BEHAVIOR: SubagentTabBehavior = "sidebar";
+
 export const ClientSettingsSchema = Schema.Struct({
   languagePreference: UiLanguagePreference.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
@@ -1214,12 +1220,14 @@ export const EnabledRenderPlugins = Schema.Array(RenderPluginId).check(Schema.is
 export type UnifiedSettings = ServerSettings &
   ClientSettings & {
     readonly celestialMode: boolean;
+    readonly subagentTabBehavior: SubagentTabBehavior;
     readonly enabledRenderPlugins: typeof EnabledRenderPlugins.Type;
   };
 export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ...DEFAULT_SERVER_SETTINGS,
   ...DEFAULT_CLIENT_SETTINGS,
   celestialMode: DEFAULT_CELESTIAL_MODE,
+  subagentTabBehavior: DEFAULT_SUBAGENT_TAB_BEHAVIOR,
   enabledRenderPlugins: [],
 };
 

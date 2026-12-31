@@ -76,6 +76,13 @@ export const WorkspaceDeskLayoutSchema: Schema.Codec<WorkspaceDeskLayout> = Sche
 
 export const WorkspaceDeskState = Schema.Struct({
   groups: Schema.Record(DeskIdString, WorkspaceDeskGroup),
+  // Only explicit pins travel with their durable tabs. Desks saved before
+  // sidebar-only viewing have no pins. The server validates membership.
+  pinnedSubagentIds: Schema.optionalKey(
+    Schema.Array(ThreadId.check(Schema.isMaxLength(WORKSPACE_DESK_MAX_ID_LENGTH))).check(
+      Schema.isMaxLength(WORKSPACE_DESK_MAX_TABS),
+    ),
+  ),
   layout: WorkspaceDeskLayoutSchema,
   nextId: PositiveInt.check(Schema.isLessThanOrEqualTo(1_000_000_000)),
   revision: NonNegativeInt,

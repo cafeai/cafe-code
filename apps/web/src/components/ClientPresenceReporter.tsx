@@ -2,7 +2,7 @@ import type { ClientPresenceKind, EnvironmentId, ThreadId } from "@cafecode/cont
 import { useParams } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef } from "react";
 
-import { deskGroupIds } from "../deskModel";
+import { deskGroupIds, deskVisibleTarget } from "../deskModel";
 import { useDeskStore } from "../deskStore";
 import { readEnvironmentApi } from "../environmentApi";
 import { readAndroidBridge } from "../environments/android/bridge";
@@ -91,8 +91,7 @@ export function ClientPresenceReporter() {
     if (desk.environmentId) {
       for (const groupId of deskGroupIds(desk.layout)) {
         const group = desk.groups[groupId];
-        if (!group?.activeTabKey) continue;
-        const target = desk.targets[group.activeTabKey];
+        const target = deskVisibleTarget(desk, group);
         if (target?.kind === "server") {
           add(target.threadRef.environmentId, target.threadRef.threadId);
         }

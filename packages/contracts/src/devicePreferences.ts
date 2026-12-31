@@ -36,6 +36,7 @@ import {
   DEFAULT_SIDEBAR_STAR_MOTION,
   DEFAULT_SIDEBAR_STAR_SPEED,
   DEFAULT_SIDEBAR_THREAD_PREVIEW_COUNT,
+  DEFAULT_SUBAGENT_TAB_BEHAVIOR,
   DEFAULT_TIMESTAMP_FORMAT,
   DEFAULT_UI_LANGUAGE_PREFERENCE,
   DefaultEditorSelection,
@@ -46,6 +47,7 @@ import {
   SidebarStarMotion,
   SidebarStarSpeed,
   SidebarThreadPreviewCount,
+  SubagentTabBehavior,
   TimestampFormat,
   UiLanguagePreference,
 } from "./settings.ts";
@@ -183,6 +185,9 @@ export const DevicePreferencesSchema = Schema.Struct({
   chatClickBehavior: ChatClickBehavior.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_CLICK_BEHAVIOR)),
   ),
+  subagentTabBehavior: SubagentTabBehavior.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_SUBAGENT_TAB_BEHAVIOR)),
+  ),
   showDeskTabs: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   focusHideSidebar: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   deskEnabled: Schema.Boolean.pipe(
@@ -277,6 +282,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   celestialMode: Schema.optionalKey(Schema.Boolean),
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
+  subagentTabBehavior: Schema.optionalKey(SubagentTabBehavior),
   showDeskTabs: Schema.optionalKey(Schema.Boolean),
   focusHideSidebar: Schema.optionalKey(Schema.Boolean),
   deskEnabled: Schema.optionalKey(Schema.Boolean),
@@ -333,7 +339,7 @@ export function extractDevicePreferences(
     ClientSettings,
     Exclude<
       DevicePreferencesKey,
-      "enabledRenderPlugins" | "installedRenderPlugins" | "celestialMode"
+      "enabledRenderPlugins" | "installedRenderPlugins" | "celestialMode" | "subagentTabBehavior"
     >
   >,
   options?: { readonly includeNotifications?: boolean },
@@ -347,6 +353,9 @@ export function extractDevicePreferences(
     celestialMode: DEFAULT_CELESTIAL_MODE,
     languagePreference: source.languagePreference,
     chatClickBehavior: source.chatClickBehavior,
+    // Existing users may keep all ordinary chats open. Do not infer a
+    // matching preference for subagents from that independent setting.
+    subagentTabBehavior: DEFAULT_SUBAGENT_TAB_BEHAVIOR,
     showDeskTabs: source.showDeskTabs,
     focusHideSidebar: source.focusHideSidebar,
     deskEnabled: source.deskEnabled,

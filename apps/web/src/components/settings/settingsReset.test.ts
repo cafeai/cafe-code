@@ -67,6 +67,13 @@ describe("page-owned settings reset", () => {
       labels: ["Sidebar stars"],
     });
   });
+  it("restores sidebar-only subagents on Chats reset without changing ordinary chat clicks", () => {
+    const settings = { ...DEFAULT_UNIFIED_SETTINGS, subagentTabBehavior: "open" as const };
+    expect(getSettingsPageReset("/settings/chat-threads", settings, { desktop: true })).toEqual({
+      patch: { subagentTabBehavior: "sidebar" },
+      labels: ["Subagent tab behavior"],
+    });
+  });
   it("includes Desk, the Atrium button and copy preference in Chats", () => {
     expect(
       getSettingsPageReset("/settings/chat-threads", changed, { desktop: true }).patch,

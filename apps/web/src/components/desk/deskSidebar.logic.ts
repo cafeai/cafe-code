@@ -42,7 +42,13 @@ type DeskSidebarThreadGroup = {
   readonly node: SidebarThreadGroupNode;
 };
 
-export type DeskSidebarEntry = DeskSidebarTab | DeskSidebarThreadGroup;
+type DeskSidebarView = {
+  readonly kind: "view";
+  readonly target: NonNullable<DeskGroup["sidebarView"]>;
+  readonly threadKey: string;
+};
+
+export type DeskSidebarEntry = DeskSidebarTab | DeskSidebarView | DeskSidebarThreadGroup;
 
 /** Open tabs anchor the catalog tree in each pane. Only find the roots here;
  * the renderer can expand catalog members without creating tabs for them. */
@@ -59,7 +65,7 @@ export function buildDeskSidebarEntries(
 } {
   const tabsByThreadKey = new Map<string, DeskSidebarTab>();
   let activeThreadKey: string | null = null;
-  const tabs = pane.tabs.flatMap((tabKey) => {
+  const anchors: (DeskSidebarTab | DeskSidebarView)[] = pane.tabs.flatMap((tabKey) => {
     const target = targets[tabKey];
     if (!target) return [];
     const ref = target.kind === "server" ? target.threadRef : drafts[target.draftId]?.promotedTo;
@@ -70,9 +76,18 @@ export function buildDeskSidebarEntries(
     return [tab];
   });
 
+  // A temporary child keeps its group discoverable even if its parent's
+  // tab closes. Never invent a tab key, close action or persisted tab for it.
+  if (pane.sidebarView) {
+    activeThreadKey = scopedThreadKey(pane.sidebarView.threadRef);
+    if (!tabsByThreadKey.has(activeThreadKey)) {
+      anchors.push({ kind: "view", target: pane.sidebarView, threadKey: activeThreadKey });
+    }
+  }
+
   const roots: DeskSidebarEntry[] = [];
   const detachedGroupKeys = new Set<string>();
-  for (const tab of tabs) {
+  for (const tab of anchors) {
     let group = tab.threadKey ? index.parentGroupByMemberKey.get(tab.threadKey) : undefined;
     if (!group) {
       roots.push(tab);
@@ -155,6 +170,7 @@ export function buildDeskStatusCandidates(
   for (const { group, roots, tabsByThreadKey } of panes) {
     const groupId = group.id;
     for (const tab of tabsByThreadKey.values()) collect(groupId, tab.target, tab.tabKey);
+    if (group.sidebarView) collect(groupId, group.sidebarView);
     for (const root of roots) {
       const groups =
         root.kind === "group"

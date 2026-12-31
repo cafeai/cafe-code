@@ -73,6 +73,12 @@ describe("settings search text folding", () => {
 });
 
 describe("settings search ranking", () => {
+  it("finds subagent pinning in Chats & tabs", () => {
+    const [group] = search("subagent pin");
+    expect(group?.navPath).toBe("/settings/chat-threads");
+    expect(group?.results[0]?.entry.id).toBe("chats.subagentTabBehavior");
+  });
+
   it("takes plugin imports to the Plugins page in every locale", () => {
     for (const locale of ["en", "ja", "ko"] as const) {
       const [group] = search("visual plugins", locale);

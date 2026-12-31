@@ -28,6 +28,7 @@ import {
   type ChatCopyFormat,
   type DefaultEditorSelection,
   type PowerSaveBlockerMode,
+  type SubagentTabBehavior,
 } from "@cafecode/contracts/settings";
 import { APP_VERSION } from "../../branding";
 import { useTheme } from "../../hooks/useTheme";
@@ -789,6 +790,12 @@ export function ChatSettingsPanel() {
 
   const settings = useSettings();
   const { updateSettings } = useUpdateSettings();
+  const subagentTabLabel = uiText("Subagent tab behavior", undefined, undefined, uiLocale);
+  const subagentTabOptions = {
+    sidebar: uiText("Sidebar only", undefined, undefined, uiLocale),
+    preview: uiText("Preview tab", undefined, undefined, uiLocale),
+    open: uiText("Always open as tab", undefined, undefined, uiLocale),
+  } satisfies Record<SubagentTabBehavior, string>;
 
   // Desk, the tab bar and chat clicking are independent: the tab bar and the
   // preview slot still apply in Projects-only mode (docs/desk-tabs.md), so
@@ -915,6 +922,50 @@ export function ChatSettingsPanel() {
                 { value: "open", label: uiText("Open tab", undefined, undefined, uiLocale) },
               ]}
             />
+          }
+        />
+
+        <SettingsRow
+          searchId="chats.subagentTabBehavior"
+          title={subagentTabLabel}
+          description={uiText(
+            "In sidebar-only mode, double-click a subagent to pin it to the tab bar.",
+            undefined,
+            undefined,
+            uiLocale,
+          )}
+          resetAction={
+            settings.subagentTabBehavior !== DEFAULT_UNIFIED_SETTINGS.subagentTabBehavior ? (
+              <SettingResetButton
+                label={subagentTabLabel}
+                onClick={() =>
+                  updateSettings({
+                    subagentTabBehavior: DEFAULT_UNIFIED_SETTINGS.subagentTabBehavior,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.subagentTabBehavior}
+              onValueChange={(value) => {
+                if (value === "sidebar" || value === "preview" || value === "open") {
+                  updateSettings({ subagentTabBehavior: value });
+                }
+              }}
+            >
+              <SelectTrigger className="w-full sm:w-52" aria-label={subagentTabLabel}>
+                <SelectValue>{subagentTabOptions[settings.subagentTabBehavior]}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                {Object.entries(subagentTabOptions).map(([value, label]) => (
+                  <SelectItem hideIndicator key={value} value={value}>
+                    {label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           }
         />
 

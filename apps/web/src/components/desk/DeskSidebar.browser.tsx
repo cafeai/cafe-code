@@ -10,6 +10,7 @@ import {
   ThreadId,
   TurnId,
 } from "@cafecode/contracts";
+import type { UnifiedSettings } from "@cafecode/contracts/settings";
 import { afterEach, beforeEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
 import { page, userEvent } from "vitest/browser";
@@ -43,6 +44,7 @@ const mocks = vi.hoisted(() => ({
   showMenu: vi.fn(),
   confirm: vi.fn(),
   working: false,
+  settings: {} as Partial<UnifiedSettings>,
 }));
 vi.mock("../../threadRename", () => ({ renameThread: mocks.rename }));
 vi.mock("../../lib/copyToClipboard", () => ({ copyTextToClipboard: mocks.copy }));
@@ -65,10 +67,13 @@ vi.mock("../../hooks/useThreadActions", () => ({
 }));
 vi.mock("../../hooks/useSettings", async () => {
   const { DEFAULT_UNIFIED_SETTINGS } = await import("@cafecode/contracts/settings");
-  const settings = { ...DEFAULT_UNIFIED_SETTINGS };
+  // Exercise the actual defaults unless a test explicitly chooses a different
+  // click policy. Both the row and the navigation helper read this preference.
+  const settings = () => ({ ...DEFAULT_UNIFIED_SETTINGS, ...mocks.settings });
   return {
-    getClientSettings: () => settings,
-    useSettings: (select: (value: typeof settings) => unknown) => select(settings),
+    getClientSettings: settings,
+    useSettings: (select: (value: typeof DEFAULT_UNIFIED_SETTINGS) => unknown) =>
+      select(settings()),
   };
 });
 vi.mock("../../localApi", () => ({
@@ -280,6 +285,7 @@ beforeEach(async () => {
   mocks.showMenu.mockReset().mockResolvedValue(null);
   mocks.confirm.mockReset().mockResolvedValue(true);
   mocks.working = false;
+  mocks.settings = {};
 });
 afterEach(async () => {
   await deskActionCleanup?.();
@@ -499,7 +505,7 @@ describe("Desk sidebar", () => {
     });
     const threads = [owner, lead, question, running, failed];
     const { dispatch } = useDeskStore.getState();
-    dispatch({ type: "open", target: targetFor(running) });
+    dispatch({ type: "open", target: targetFor(running), subagent: "pin" });
     dispatch({ type: "open", target: targetFor(owner) });
     dispatch({
       type: "split",
@@ -569,8 +575,101 @@ describe("Desk sidebar", () => {
     }
   });
 
+  it("browses subagents in place until the user explicitly keeps a tab", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    // Ordinary chat preferences must not turn a single click on a member
+    // into a permanent tab. Leave the subagent preference at its default.
+    mocks.settings = { chatClickBehavior: "open" };
+    const groupId = ThreadGroupId.make("research");
+    const parent = summary("Coordinator", {
+      ownedGroups: [{ id: groupId, title: "Research", createdAt }],
+    });
+    const first = summary("Researcher", { groupId });
+    const second = summary("Reviewer", { groupId });
+    const parentKey = deskTabKey(targetFor(parent));
+    const childKey = deskTabKey(targetFor(first));
+    useDeskStore.getState().dispatch({ type: "open", target: targetFor(parent) });
+    const { screen, onNavigate } = await fixture.mount([parent, first, second]);
+    const row = (name: string) => screen.getByRole("button", { name, exact: true });
+    const group = () => useDeskStore.getState().desk.groups.g1;
+    const restoredTabs = () =>
+      hydrateDesk(localStorage.getItem(`cafe-code:desk:v1:${environmentId}`), environmentId).groups
+        .g1?.tabs;
+    try {
+      await fixture.input(() => row("Research 2 chats").click());
+      for (const member of [first, second]) {
+        await fixture.input(() => row(member.title).click());
+        await expect.element(row(member.title)).toHaveAttribute("aria-current", "page");
+        expect(onNavigate).toHaveBeenLastCalledWith(targetFor(member));
+        expect(group()).toMatchObject({
+          activeTabKey: parentKey,
+          sidebarView: targetFor(member),
+          tabs: [parentKey],
+        });
+        expect(restoredTabs()).toEqual([parentKey]);
+      }
+      await fixture.input(() => row(parent.title).click());
+      await expect.element(row(parent.title)).toHaveAttribute("aria-current", "page");
+      expect(group()?.sidebarView).toBeUndefined();
+      expect(onNavigate).toHaveBeenLastCalledWith(targetFor(parent));
+
+      // A real double click includes both single-click events. The temporary
+      // view must become one kept tab, without changing the ordinary chat pin.
+      await fixture.input(() => row(first.title).dblClick());
+      expect(group()?.activeTabKey).toBe(childKey);
+      expect(group()?.tabs).toEqual([parentKey, childKey]);
+      expect(restoredTabs()).toEqual([parentKey, childKey]);
+      await fixture.input(() => row(parent.title).click());
+      expect(group()?.tabs).toEqual([parentKey, childKey]);
+      mocks.showMenu.mockResolvedValueOnce("unpin-tab");
+      await fixture.input(() => row(first.title).click({ button: "right" }));
+      expect(mocks.showMenu.mock.calls[0]?.[0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: "unpin-tab", label: "Unpin from tab bar" }),
+          expect.objectContaining({ id: "pin", label: "Pin chat" }),
+        ]),
+      );
+      await expect.poll(() => group()?.tabs).toEqual([parentKey]);
+      expect(restoredTabs()).toEqual([parentKey]);
+      mocks.showMenu.mockResolvedValueOnce("pin-tab");
+      await fixture.input(() => row(first.title).click({ button: "right" }));
+      expect(mocks.showMenu.mock.calls[1]?.[0]).toContainEqual(
+        expect.objectContaining({ id: "pin-tab", label: "Pin to tab bar" }),
+      );
+      await expect.poll(restoredTabs).toEqual([parentKey, childKey]);
+      expect(mocks.archive).not.toHaveBeenCalled();
+      expect(mocks.delete).not.toHaveBeenCalled();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  it("can keep a subagent tab on first click independently of ordinary chat previews", async (context) => {
+    const fixture = createDeskActionFixture(context);
+    mocks.settings = { subagentTabBehavior: "open", chatClickBehavior: "preview" };
+    const groupId = ThreadGroupId.make("workers");
+    const owner = summary("Owner", {
+      ownedGroups: [{ id: groupId, title: "Workers", createdAt }],
+    });
+    const worker = summary("Worker", { groupId });
+    useDeskStore.getState().dispatch({ type: "open", target: targetFor(owner) });
+    const { screen } = await fixture.mount([owner, worker]);
+    try {
+      await fixture.input(() => screen.getByRole("button", { name: "Workers 1 chat" }).click());
+      await fixture.input(() =>
+        screen.getByRole("button", { name: worker.title, exact: true }).click(),
+      );
+      const pane = useDeskStore.getState().desk.groups.g1;
+      expect(pane?.tabs).toEqual([deskTabKey(targetFor(owner)), deskTabKey(targetFor(worker))]);
+      expect(pane?.previewTabKey).toBeUndefined();
+    } finally {
+      await fixture.cleanup();
+    }
+  });
+
   it("opens catalog members in their Desk pane and keeps the selected path after clearing its owner", async (context) => {
     const fixture = createDeskActionFixture(context);
+    mocks.settings = { subagentTabBehavior: "preview", chatClickBehavior: "open" };
     const waveId = ThreadGroupId.make("wave");
     const reviewId = ThreadGroupId.make("review");
     const coordinator = summary("Coordinator", {

@@ -6,6 +6,7 @@ import {
   areWorkspaceDeskStructuresEqual,
   createDeskState,
   deskGroupForTab,
+  deskGroupForView,
   deskTabKey,
   DESK_LIMITS,
   hydrateDesk,
@@ -98,7 +99,11 @@ function deskReturnTarget({
   activeDraftId,
 }: DeskStoreState): DeskReturnTarget | undefined {
   // Follow the same visible chat as the route writer. Focus itself ends on switch.
-  if (focusedThread) return { kind: "server", threadRef: focusedThread };
+  if (
+    focusedThread &&
+    deskGroupForTab(desk, deskTabKey({ kind: "server", threadRef: focusedThread }))
+  )
+    return { kind: "server", threadRef: focusedThread };
   if (activeDraftId) return { kind: "editor", draftId: activeDraftId };
   const key = desk.groups[desk.activeGroupId]?.activeTabKey;
   return key ? desk.targets[key] : undefined;
@@ -185,12 +190,13 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         return;
       }
       const key = deskTabKey({ kind: "server", threadRef: ref });
-      const target = desk.targets[key];
+      const group = deskGroupForView(desk, key);
+      const target = group?.tabs.includes(key) ? desk.targets[key] : group?.sidebarView;
       if (
         desk.sidebarMode !== "desk" ||
         ref.environmentId !== desk.environmentId ||
         target?.kind !== "server" ||
-        !deskGroupForTab(desk, key)
+        !group
       )
         return;
       // Entering from an inactive tab must not dismiss a preview, switch a
@@ -384,7 +390,14 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         (action.type === "open" && action.activate !== false) ||
         action.type === "select" ||
         action.type === "reopen";
-      const navigation = navigate && get().focusedThread ? { focusedThread: null } : {};
+      const focused = get().focusedThread;
+      // Pinning the very chat being read only changes its tab membership.
+      const preserveFocus =
+        focused &&
+        action.type === "open" &&
+        action.subagent === "pin" &&
+        deskTabKey(action.target) === deskTabKey({ kind: "server", threadRef: focused });
+      const navigation = navigate && focused && !preserveFocus ? { focusedThread: null } : {};
       // Pane focus on the editor's own group and sidebar-mode changes do not
       // dismiss it. Explicit chat selection must work even if its saved tab was
       // already selected underneath the pending editor (a reducer no-op).
@@ -408,7 +421,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         (action.type === "closeGroup" && action.groupId === editorGroup);
       if (next === current) {
         if (activeDraftId && leavesEditor) set({ activeDraftId: null, ...navigation });
-        else if (navigate && get().focusedThread) set({ focusedThread: null });
+        else if (navigate && focused && !preserveFocus) set({ focusedThread: null });
         if (action.type !== "resize") flushPersistence();
         return;
       }
@@ -455,7 +468,7 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         desk &&
         (desk.environmentId !== focused.environmentId ||
           desk.sidebarMode !== "desk" ||
-          !deskGroupForTab(desk, deskTabKey({ kind: "server", threadRef: focused })))
+          !deskGroupForView(desk, deskTabKey({ kind: "server", threadRef: focused })))
       ) {
         publish({ ...patch, focusedThread: null });
       } else publish(patch);

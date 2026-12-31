@@ -93,6 +93,13 @@ function validateDeskStructure(desk: WorkspaceDeskState): string | null {
       }
     }
   }
+  // Pins annotate the submitted tabs only. Consume each match to reject
+  // duplicate pins as well as references to closed or unrelated threads.
+  for (const threadId of desk.pinnedSubagentIds ?? []) {
+    if (!seenTabs.delete(threadId)) {
+      return "Desk pins must refer to distinct open thread tabs.";
+    }
+  }
   return null;
 }
 

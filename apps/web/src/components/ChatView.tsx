@@ -98,7 +98,7 @@ import { useProviderQuota, type ProviderQuotaContext } from "./chat/useProviderQ
 import { geminiQuotaTarget } from "./chat/useGeminiQuotaRefresh";
 import { claudeChatQuotaScope, selectedQuotaDriver } from "../lib/claudeSessionQuota";
 import { readEnvironmentApi } from "../environmentApi";
-import { deskGroupForTab, deskTabKey } from "../deskModel";
+import { deskGroupForView, deskTabKey } from "../deskModel";
 import { sortThreads } from "../lib/threadSort";
 import { ChatReferenceContext } from "./chat/ChatReference";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "../threadRoutes";
@@ -11137,9 +11137,11 @@ function ChatViewContent(props: ChatViewProps) {
           ? deskTabKey({ kind: "draft", draftId: props.draftId })
           : deskTabKey({ kind: "server", threadRef: routeThreadRef });
       const desk = useDeskStore.getState().desk;
-      const group = deskGroupForTab(desk, currentTabKey);
+      const group = deskGroupForView(desk, currentTabKey);
       if (group && group.tabs.length > 1) {
-        const currentIndex = group.tabs.indexOf(currentTabKey);
+        const currentIndex = group.tabs.indexOf(
+          group.sidebarView && group.activeTabKey ? group.activeTabKey : currentTabKey,
+        );
         if (currentIndex !== -1) {
           const delta = direction === "next" ? 1 : -1;
           const nextTabKey =
