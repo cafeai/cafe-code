@@ -618,7 +618,10 @@ describe("local verification input evidence", () => {
     expect(firstTask.environment.CODEX_TOOL_CALL_ID).toBe("synthetic-first-caller");
   });
 
-  it("resolves cross-workspace imports, transitive type includes and compiler bytes", async (context) => {
+  // Exercise both consumers against the same dependency graph, each in a
+  // fresh fixture. Five full inventories under one deadline exceeded the
+  // Windows test budget. Keep the default deadline and all ownership checks.
+  async function crossWorkspaceFixture(context: TestContext) {
     const f = await fixture(context);
     await f.put("apps/web/src/dependency.ts", "export const dependency = 1;\n");
     await f.put("apps/web/src/imported.ts", 'export { dependency } from "./dependency.ts";\n');
@@ -626,10 +629,19 @@ describe("local verification input evidence", () => {
       "apps/server/src/value.ts",
       'export { dependency } from "../../web/src/imported.ts";\n',
     );
-    const nodeBefore = await f.snapshot();
-    await f.put("apps/web/src/dependency.ts", "export const dependency = 2;\n");
-    expect((await f.snapshot())?.key).not.toBe(nodeBefore?.key);
+    return f;
+  }
 
+  it("tracks changes to transitive cross-workspace Node imports", async (context) => {
+    const f = await crossWorkspaceFixture(context);
+    const nodeBefore = await snapshotKey(f);
+    await f.put("apps/web/src/dependency.ts", "export const dependency = 2;\n");
+    expect(await snapshotKey(f)).not.toBe(nodeBefore);
+  });
+
+  it("resolves transitive type includes and binds the exact compiler bytes", async (context) => {
+    const f = await crossWorkspaceFixture(context);
+    await f.put("apps/web/src/dependency.ts", "export const dependency = 2;\n");
     await f.put(
       "apps/server/tsconfig.json",
       encode({ extends: "../../tsconfig.base.json", include: ["src", "../web/src/imported.ts"] }),
@@ -647,7 +659,9 @@ describe("local verification input evidence", () => {
     const first = await f.fingerprint(task, context.signal);
     expect(first, encode(f.refusals)).toBeDefined();
     await f.put("node_modules/@typescript/native-preview/lib/tsgo", "// changed exact compiler\n");
-    expect((await f.fingerprint(task, context.signal))?.key).not.toBe(first?.key);
+    const changed = await f.fingerprint(task, context.signal);
+    expect(changed, encode(f.refusals)).toBeDefined();
+    expect(changed?.key).not.toBe(first?.key);
     expect(
       await f.fingerprint(
         {

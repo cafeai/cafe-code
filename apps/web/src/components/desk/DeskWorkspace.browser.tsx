@@ -46,6 +46,7 @@ const mocks = vi.hoisted(() => ({
   showSidebarTrigger: false,
   // Per-test client setting overrides over the shared defaults.
   settings: {} as Record<string, unknown>,
+  preferencesReady: true,
   sidebarThreads: [] as readonly SidebarThreadSummary[],
   newChat: vi.fn(async () => {}),
   openInEditor: vi.fn(async () => undefined),
@@ -165,6 +166,11 @@ vi.mock("../../hooks/useThreadActions", () => ({
     hardDeleteThread: mocks.hardDelete,
     duplicateThread: mocks.duplicate,
   }),
+}));
+// The fixture owns device preferences as well as the catalog. Deliberately
+// deliver them independently to exercise a delayed desktop settings read.
+vi.mock("../../hooks/devicePreferencesState", () => ({
+  useDevicePreferencesHydrated: () => mocks.preferencesReady,
 }));
 vi.mock("../../hooks/useSettings", async () => {
   const { DEFAULT_UNIFIED_SETTINGS } = await import("@cafecode/contracts/settings");
@@ -302,6 +308,7 @@ beforeEach(async () => {
   mocks.macPlatform = false;
   mocks.showSidebarTrigger = false;
   mocks.settings = {};
+  mocks.preferencesReady = true;
   mocks.sidebarThreads = [];
   mocks.newChat.mockClear();
   mocks.openInEditor.mockClear();
@@ -1158,6 +1165,7 @@ describe("Desk workspace navigation chrome", () => {
     // Simulate a link from outside Desk. Even when ordinary chats open in
     // kept tabs, navigation must not silently pin an agent on the user's behalf.
     mocks.settings = { chatClickBehavior: "open" };
+    mocks.preferencesReady = false;
     useDeskStore.getState().dispatch({ type: "open", target: target("one") });
     mocks.params = { environmentId, threadId: "two" };
     const screen = await fixture.render(
@@ -1167,6 +1175,11 @@ describe("Desk workspace navigation chrome", () => {
     );
     const parentTab = screen.getByRole("tab", { name: "Chat one", exact: true });
     const memberTab = screen.getByRole("tab", { name: "Chat two", exact: true });
+    await expect.element(parentTab).toHaveAttribute("aria-selected", "true");
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    mocks.preferencesReady = true;
+    mocks.params = { ...mocks.params };
+    for (const notify of mocks.routeListeners) notify();
     await expect.element(screen.getByText("Existing chat two", { exact: true })).toBeVisible();
     await expect.element(parentTab).toBeVisible();
     await expect.element(memberTab).not.toBeInTheDocument();
