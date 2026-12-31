@@ -35,6 +35,7 @@ import { getProviderModelCapabilities } from "../../providerModels";
 import { getLocalizedProviderOptionDescriptors } from "../../providerOptionPresentation";
 import { cn } from "~/lib/utils";
 import { celestialFastControl, type CelestialControls } from "./celestialPicker.logic";
+import { claudePaperSunLevels } from "./claudePaperSun.logic";
 import { geminiCelestialLevels } from "./geminiCelestial.logic";
 import {
   orderThinkingLevels,
@@ -347,7 +348,8 @@ export function useComposerTraitControls(
   const thinkingLevel = useThinkingLevelControl(input, editor);
   const conventional = { thinkingLevel, celestial: null };
   const gemini = input.provider === "gemini";
-  if (!enableCelestial || (!gemini && input.provider !== "codex")) return conventional;
+  const claude = input.provider === "claudeAgent";
+  if (!enableCelestial || (!gemini && !claude && input.provider !== "codex")) return conventional;
   const { descriptors, handleSelectChange, updateDescriptors } = editor;
   const effort = findEffortDescriptor(descriptors);
   const value = getDescriptorStringValue(effort ?? null);
@@ -356,10 +358,15 @@ export function useComposerTraitControls(
   // in the ordinary menu with its existing recovery guidance.
   let levels: readonly ThinkingLevel[];
   let persistent: ThinkingLevel | undefined;
-  if (gemini) {
-    // Gemini can report a single level or no thinking selector at all.
-    // Never supplement that model's descriptor with Codex-only controls.
-    const choices = geminiCelestialLevels(effort);
+  if (gemini || claude) {
+    // Preserve the ordinary prompt-controlled menu when an older Claude
+    // model is using Ultrathink. A slider must never edit the draft text.
+    if (
+      editor.ultrathinkPromptControlled ||
+      (claude && effort?.promptInjectedValues?.length && isClaudeUltrathinkPrompt(input.prompt))
+    )
+      return conventional;
+    const choices = claude ? claudePaperSunLevels(effort) : geminiCelestialLevels(effort);
     if (!choices || (value !== null && !choices.some((level) => level.id === value)))
       return conventional;
     levels = choices;
@@ -374,31 +381,39 @@ export function useComposerTraitControls(
   }
   const owner = "onModelOptionsChange" in input ? null : (input.draftId ?? input.threadRef);
   if (!owner) return conventional;
+  // Older Haiku versions have only a native Thinking switch. Reuse its
+  // existing boolean writer instead of sending an invented effort string.
+  const toggle = claude && !effort ? thinkingLevel : null;
   return {
     thinkingLevel,
     celestial: {
-      ownerKey: JSON.stringify([
-        owner,
-        input.providerInstanceId,
-        input.model,
-        levels.map((level) => [level.id, level.label]),
-        persistent?.id,
-      ]),
-      levels,
-      value,
+      ownerKey:
+        toggle?.ownerKey ??
+        JSON.stringify([
+          owner,
+          input.providerInstanceId,
+          input.model,
+          levels.map((level) => [level.id, level.label]),
+          persistent?.id,
+        ]),
+      levels: toggle?.levels ?? levels,
+      value: toggle?.value ?? value,
       persistent,
       defaultLevel: effort?.options.find(
         (option) => option.isDefault && levels.some((level) => level.id === option.id),
       )?.id,
       fast: gemini
         ? null
-        : celestialFastControl(descriptors, (id, next) =>
-            updateDescriptors(replaceDescriptorCurrentValue(descriptors, id, next)),
+        : celestialFastControl(
+            claude ? descriptors.filter((d) => d.id === "fastMode") : descriptors,
+            (id, next) => updateDescriptors(replaceDescriptorCurrentValue(descriptors, id, next)),
           ),
-      onChange: (id) => {
-        if (effort && (levels.some((level) => level.id === id) || persistent?.id === id))
-          handleSelectChange(effort, id);
-      },
+      onChange:
+        toggle?.onChange ??
+        ((id) => {
+          if (effort && (levels.some((level) => level.id === id) || persistent?.id === id))
+            handleSelectChange(effort, id);
+        }),
     },
   };
 }

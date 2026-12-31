@@ -170,12 +170,14 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
         ...DEFAULT_CLIENT_SETTINGS,
         celestialMode: true,
         geminiCelestialMode: true,
+        claudePaperSun: true,
       }),
     );
     await hydrateDevicePreferences();
     expect(getDevicePreferencesSnapshot()).toMatchObject({
       celestialMode: false,
       geminiCelestialMode: false,
+      claudePaperSun: false,
     });
     for (const celestialMode of [true, false]) {
       updateDevicePreferences({ celestialMode });
@@ -203,6 +205,19 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
         celestialMode: true,
         geminiCelestialMode,
       });
+    }
+  });
+
+  it("remembers Paper Sun across reloads without changing existing picker choices", async () => {
+    const older = { celestialMode: true, geminiCelestialMode: true };
+    localStorage.setItem(DEVICE_PREFERENCES_STORAGE_KEY, JSON.stringify(older));
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot()).toMatchObject({ ...older, claudePaperSun: false });
+    for (const claudePaperSun of [true, false]) {
+      updateDevicePreferences({ claudePaperSun });
+      __resetDevicePreferencesForTests();
+      await hydrateDevicePreferences();
+      expect(getDevicePreferencesSnapshot()).toMatchObject({ ...older, claudePaperSun });
     }
   });
 

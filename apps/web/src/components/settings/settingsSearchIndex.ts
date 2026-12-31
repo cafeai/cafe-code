@@ -383,6 +383,20 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
   {
+    id: "appearance.claudePaperSun",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Paper Sun for Claude", undefined, undefined, locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText(
+        "Claude, Paper Sun, Celestial mode, model picker, reasoning effort, slider, landscape",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
     id: "appearance.animateWhileUnfocused",
     path: "/settings/appearance",
     kind: "setting",

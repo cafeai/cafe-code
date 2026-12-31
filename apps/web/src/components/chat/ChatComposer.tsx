@@ -130,6 +130,7 @@ import {
 } from "./composerProviderState";
 import { useComposerTraitControls } from "./TraitsPicker";
 import { celestialCatalog } from "./celestialPicker.logic";
+import { claudePaperSunCatalog } from "./claudePaperSun.logic";
 import { geminiCelestialCatalog } from "./geminiCelestial.logic";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { ContextWindowDetails } from "./ContextWindowDetails";
@@ -2520,7 +2521,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (
       !(
         (settings.celestialMode && selectedProvider === "codex") ||
-        (settings.geminiCelestialMode && selectedProvider === "gemini")
+        (settings.geminiCelestialMode && selectedProvider === "gemini") ||
+        (settings.claudePaperSun && selectedProvider === "claudeAgent")
       ) ||
       selectedProviderEntry?.driverKind !== selectedProvider ||
       !selectedProviderEntry.enabled ||
@@ -2532,7 +2534,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedProviderEntry.continuationGroupKey !== lockedContinuationGroupKey)
     )
       return null;
-    const catalog = selectedProvider === "gemini" ? geminiCelestialCatalog : celestialCatalog;
+    const catalog =
+      selectedProvider === "gemini"
+        ? geminiCelestialCatalog
+        : selectedProvider === "claudeAgent"
+          ? claudePaperSunCatalog
+          : celestialCatalog;
     return catalog(
       modelOptionsByInstance.get(selectedInstanceId) ?? [],
       selectedModelForPickerWithCustomFallback,
@@ -2540,6 +2547,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   }, [
     settings.celestialMode,
     settings.geminiCelestialMode,
+    settings.claudePaperSun,
     selectedProvider,
     selectedProviderEntry,
     pluginAccount,

@@ -73,10 +73,12 @@ describe("settings search text folding", () => {
 });
 
 describe("settings search ranking", () => {
-  it("distinguishes the two celestial pickers by provider and by Twin Suns", () => {
+  it("distinguishes the celestial pickers by provider and by name", () => {
     expect(ids("twin suns")[0]).toBe("appearance.geminiCelestialMode");
     expect(ids("gemini celestial")[0]).toBe("appearance.geminiCelestialMode");
     expect(ids("codex celestial")[0]).toBe("appearance.celestialMode");
+    expect(ids("claude celestial")[0]).toBe("appearance.claudePaperSun");
+    expect(ids("paper sun")[0]).toBe("appearance.claudePaperSun");
   });
 
   it("finds subagent pinning in Chats & tabs", () => {

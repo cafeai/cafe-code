@@ -74,6 +74,7 @@ export function useThinkingLevelDial(input: {
   const scrollRef = useRef<DialScroll | null>(null);
   const pressRef = useRef<{
     readonly pointerId: number;
+    readonly ownerKey: string;
     readonly startLevel: number;
     startY: number;
     dragging: boolean;
@@ -157,6 +158,9 @@ export function useThinkingLevelDial(input: {
       window.removeEventListener("pointerdown", saveNow, true);
       save();
       // The same button can go on to show another chat's level.
+      // Capture may end after this button loses its dial altogether.
+      // Don't leave that old press blocking the replacement's wheel.
+      pressRef.current = null;
       if (scrollRef.current) scrollRef.current = abandonDialScroll(scrollRef.current);
     };
   }, [trigger, ownerKey, save, saveNow]);
@@ -184,6 +188,7 @@ export function useThinkingLevelDial(input: {
       event.currentTarget.setPointerCapture(event.pointerId);
       pressRef.current = {
         pointerId: event.pointerId,
+        ownerKey: control.ownerKey,
         startLevel: currentIndex,
         startY: event.clientY,
         dragging: false,
@@ -198,7 +203,15 @@ export function useThinkingLevelDial(input: {
     },
     onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
       const press = pressRef.current;
-      if (!control || !press || press.pointerId !== event.pointerId) return;
+      // A refresh can replace the account or its offered stops while this
+      // same DOM button still holds capture. Never resume that old gesture.
+      if (
+        !control ||
+        !press ||
+        press.pointerId !== event.pointerId ||
+        press.ownerKey !== control.ownerKey
+      )
+        return;
       // The release happened where the browser could not report it.
       if ((event.buttons & 1) === 0) {
         endPress(event);

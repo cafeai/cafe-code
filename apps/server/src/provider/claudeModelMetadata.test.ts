@@ -439,6 +439,28 @@ describe("Claude native model metadata", () => {
     expect(session.effectiveEffort).toBeNull();
     expect(session.settings.ultracode).toBeUndefined();
   });
+  it("refreshes an exact native name without relabeling pinned versions from aliases or custom rows", () => {
+    const fallback = createModelCapabilities({ optionDescriptors: [] });
+    const original = [
+      { slug: "claude-opus-5", name: "Old name", isCustom: false, capabilities: fallback },
+      { slug: "claude-sonnet-5", name: "Sonnet 5", isCustom: false, capabilities: fallback },
+      { slug: "custom", name: "My model", isCustom: true, capabilities: fallback },
+    ];
+    const native = normalizeClaudeNativeModels([
+      { value: "claude-opus-5[1m]", resolvedModel: "claude-opus-5", displayName: "Opus 5 (1M)" },
+      { value: "claude-opus-5", displayName: "Opus 5 (updated)" },
+      { value: "default", resolvedModel: "claude-sonnet-5", displayName: "Default" },
+      { value: "custom", displayName: "Another label" },
+    ]);
+    const result = reconcileClaudeModels(original, native, fallback);
+    expect(result.map(({ slug, name }) => [slug, name])).toEqual([
+      ["claude-opus-5", "Opus 5 (updated)"],
+      ["claude-sonnet-5", "Sonnet 5"],
+      ["custom", "My model"],
+    ]);
+    expect(original[0]?.name).toBe("Old name");
+  });
+
   it("preserves historical/custom entries and adds a newly discovered model once", () => {
     const fallback = createModelCapabilities({ optionDescriptors: [] });
     const original = [

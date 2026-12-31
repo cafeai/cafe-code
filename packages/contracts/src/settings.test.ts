@@ -83,6 +83,18 @@ const decodeGrokSettings = Schema.decodeSync(GrokSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 
 describe("client settings", () => {
+  it("keeps picker preferences device-only and leaves new providers off during upgrades", () => {
+    const read = Schema.decodeUnknownSync(DevicePreferencesSchema);
+    const patch = Schema.decodeUnknownSync(DevicePreferencesPatch);
+    const previous = { celestialMode: true, geminiCelestialMode: true };
+    expect(read(previous)).toMatchObject({ ...previous, claudePaperSun: false });
+    const owners = { ...previous, claudePaperSun: true };
+    expect(read(owners)).toMatchObject(owners);
+    expect(patch(owners)).toEqual(owners);
+    expect(() => patch({ claudePaperSun: "true" })).toThrow();
+    expect(decodeClientSettingsPatch(owners)).toEqual({});
+  });
+
   it("keeps plugin files and selection device-only and bounded", () => {
     const read = Schema.decodeUnknownSync(DevicePreferencesSchema);
     const patch = Schema.decodeUnknownSync(DevicePreferencesPatch);

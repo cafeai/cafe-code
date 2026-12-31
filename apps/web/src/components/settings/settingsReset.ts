@@ -29,6 +29,7 @@ export function getSettingsPageReset(
     appAccentColor: uiText("Accent", undefined, "accent color", locale),
     celestialMode: uiText("Celestial mode", undefined, undefined, locale),
     geminiCelestialMode: uiText("Twin Suns for Gemini", undefined, undefined, locale),
+    claudePaperSun: uiText("Paper Sun for Claude", undefined, undefined, locale),
     continueBackgroundAnimations: uiText("Animate while unfocused", undefined, undefined, locale),
     showSidebarMascot: uiText("Image", undefined, "sidebar image", locale),
     sidebarImageSource: uiText("Image", undefined, "sidebar image", locale),

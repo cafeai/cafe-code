@@ -56,6 +56,7 @@ export const DEFAULT_POWER_SAVE_BLOCKER_MODE: PowerSaveBlockerMode = "off";
 export const DEFAULT_CONTINUE_BACKGROUND_ANIMATIONS = false;
 export const DEFAULT_CELESTIAL_MODE = false;
 export const DEFAULT_GEMINI_CELESTIAL_MODE = false;
+export const DEFAULT_CLAUDE_PAPER_SUN = false;
 export const DEFAULT_SHOW_SIDEBAR_SEARCH = true;
 export const DEFAULT_SHOW_SIDEBAR_DEV_BADGE = true;
 export const DEFAULT_SHOW_SIDEBAR_MASCOT = false;
@@ -1222,6 +1223,7 @@ export type UnifiedSettings = ServerSettings &
   ClientSettings & {
     readonly celestialMode: boolean;
     readonly geminiCelestialMode: boolean;
+    readonly claudePaperSun: boolean;
     readonly subagentTabBehavior: SubagentTabBehavior;
     readonly enabledRenderPlugins: typeof EnabledRenderPlugins.Type;
   };
@@ -1230,6 +1232,7 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ...DEFAULT_CLIENT_SETTINGS,
   celestialMode: DEFAULT_CELESTIAL_MODE,
   geminiCelestialMode: DEFAULT_GEMINI_CELESTIAL_MODE,
+  claudePaperSun: DEFAULT_CLAUDE_PAPER_SUN,
   subagentTabBehavior: DEFAULT_SUBAGENT_TAB_BEHAVIOR,
   enabledRenderPlugins: [],
 };

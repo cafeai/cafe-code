@@ -187,13 +187,27 @@ export function reconcileClaudeModels(
   fallback: ModelCapabilities,
 ): ReadonlyArray<ServerProviderModel> {
   if (!native) return models;
-  const reconciled = models.map((model) => ({
-    ...model,
-    capabilities: reconcileClaudeModelCapabilities(
-      model.capabilities ?? fallback,
-      findClaudeNativeModel(native, model.slug),
-    ),
-  }));
+  // The eligibility lookup deliberately shares capabilities across context
+  // variants. Keep names separate even when a [1m] row appears first.
+  const nativeById = new Map(native.map((row) => [row.value, row]));
+  const reconciled = models.map((model) => {
+    // A catalog row may outlive its display name. Only an exact native ID
+    // can rename it. A moving alias such as "default" can describe the
+    // same capabilities, but must never relabel a pinned version or a
+    // user-defined entry. No display string participates in model routing.
+    const exact = model.isCustom ? undefined : nativeById.get(model.slug);
+    return {
+      ...model,
+      name:
+        exact && (!exact.resolvedModel || canonical(exact.resolvedModel) === canonical(model.slug))
+          ? exact.displayName
+          : model.name,
+      capabilities: reconcileClaudeModelCapabilities(
+        model.capabilities ?? fallback,
+        findClaudeNativeModel(native, model.slug),
+      ),
+    };
+  });
   for (const model of native) {
     // A native alias resolving to an existing explicit row is metadata for that
     // row, not a duplicate picker entry. Unlisted historical/custom IDs remain

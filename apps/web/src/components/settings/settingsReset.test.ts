@@ -19,6 +19,16 @@ describe("page-owned settings reset", () => {
       labels: ["Twin Suns for Gemini"],
     });
   });
+  it("keeps Claude's Paper Sun reset scoped to Appearance", () => {
+    const settings = { ...DEFAULT_UNIFIED_SETTINGS, claudePaperSun: true };
+    expect(getSettingsPageReset("/settings/appearance", settings, { desktop: true })).toEqual({
+      patch: { claudePaperSun: false },
+      labels: ["Paper Sun for Claude"],
+    });
+    expect(
+      getSettingsPageReset("/settings/chat-threads", settings, { desktop: true }).patch,
+    ).toEqual({});
+  });
   it("turns off visual plugins only on Plugins reset", () => {
     const settings = { ...DEFAULT_UNIFIED_SETTINGS, enabledRenderPlugins: ["slime"] };
     expect(getSettingsPageReset("/settings/plugins", settings, { desktop: false })).toEqual({

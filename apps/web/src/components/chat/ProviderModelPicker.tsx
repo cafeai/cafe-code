@@ -33,6 +33,9 @@ import { setModelPickerOpen } from "../../modelPickerOpenState";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { CelestialPickerState } from "./celestialPicker.logic";
 import { CelestialPicker, CelestialTriggerIcon } from "./CelestialPicker";
+import { ClaudePaperSunPicker } from "./ClaudePaperSunPicker";
+import type { ClaudePaperSunState } from "./claudePaperSun.logic";
+import { ThinkingLevelDial, useThinkingLevelDial } from "./ThinkingLevelDial";
 import type { GeminiCelestialPickerState } from "./geminiCelestial.logic";
 import { GeminiCelestialPicker } from "./GeminiCelestialPicker";
 
@@ -42,7 +45,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    * icon, label and the default-highlighted combobox row.
    */
   activeInstanceId: ProviderInstanceId;
-  celestial?: CelestialPickerState | GeminiCelestialPickerState | null;
+  celestial?: CelestialPickerState | GeminiCelestialPickerState | ClaudePaperSunState | null;
   quotaEnvironment?: PickerQuotaEnvironment | undefined;
   model: string;
   lockedProvider: ProviderDriverKind | null;
@@ -108,6 +111,22 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     celestial?.value === "persistent"
       ? celestial.persistent?.label
       : celestial?.levels.find((level) => level.id === celestial.value)?.label;
+  // Moving the effort label onto the model button should not cost Claude
+  // users their closed-composer vertical drag and wheel shortcuts. The
+  // popover and the mobile sheet both open on click, after a possible drag.
+  const dial =
+    celestial?.provider === "claudeAgent" &&
+    !isDisabled &&
+    celestial.value &&
+    effortLabel &&
+    celestial.levels.length > 1
+      ? { ...celestial, value: celestial.value }
+      : null;
+  const dialProps = useThinkingLevelDial({
+    control: dial,
+    menuOpen: isMenuOpen,
+    opensOnMouseDown: false,
+  });
 
   const setIsMenuOpen = (open: boolean) => {
     props.onOpenChange?.(open);
@@ -174,6 +193,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 
   const triggerButton = (
     <Button
+      {...(dial ? dialProps : {})}
       size="sm"
       variant={props.triggerVariant ?? "ghost"}
       data-chat-provider-model-picker="true"
@@ -195,6 +215,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         props.compact ? "max-w-64 shrink" : "max-w-48 shrink sm:max-w-56 sm:px-3",
         activeEntry && "@max-[22rem]/composer:shrink-0 @max-[22rem]/composer:px-1",
         celestial && "rounded-full bg-secondary text-secondary-foreground",
+        dial && "select-none data-[dial-turning=drag]:cursor-grabbing",
         props.triggerClassName,
       )}
       disabled={props.disabled}
@@ -251,11 +272,17 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           </TooltipTrigger>
           <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
         </Tooltip>
-        {celestial?.provider === "gemini" ? (
+        {celestial?.provider === "gemini" || celestial?.provider === "claudeAgent" ? (
           <>
-            <span className="max-w-20 shrink-0 truncate border-l border-border pl-2 text-xs text-muted-foreground">
-              {effortLabel ?? uiText("Native default", undefined, undefined, uiLocale)}
-            </span>
+            {dial ? (
+              <span className="flex shrink-0 self-stretch border-l border-border pl-2 text-xs text-muted-foreground">
+                <ThinkingLevelDial key={dial.ownerKey} control={dial} />
+              </span>
+            ) : (
+              <span className="max-w-20 shrink-0 truncate border-l border-border pl-2 text-xs text-muted-foreground">
+                {effortLabel ?? uiText("Native default", undefined, undefined, uiLocale)}
+              </span>
+            )}
             <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
           </>
         ) : celestial ? (
@@ -287,6 +314,9 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           if (!props.disabled && isMenuOpen) props.onInstanceModelChange(activeInstanceId, model);
         },
       };
+      if (celestial.provider === "claudeAgent") {
+        return <ClaudePaperSunPicker state={celestial} {...skyProps} />;
+      }
       return celestial.provider === "gemini" ? (
         <GeminiCelestialPicker state={celestial} {...skyProps} />
       ) : (

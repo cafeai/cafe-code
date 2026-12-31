@@ -2139,7 +2139,7 @@ describe("settings panels", () => {
     expect(updateClientSettings).not.toHaveBeenCalled();
   });
 
-  it("opts into Codex and Gemini celestial pickers independently on this device only", async (context) => {
+  it("opts into each animated model picker independently on this device only", async (context) => {
     const fixture = settingsFixture(context);
     const desktopBridge = createDesktopBridgeStub();
     const save = vi.fn().mockResolvedValue(undefined);
@@ -2154,8 +2154,10 @@ describe("settings panels", () => {
     );
     const toggle = page.getByRole("switch", { name: "Celestial mode" });
     const gemini = page.getByRole("switch", { name: "Twin Suns for Gemini" });
+    const claude = page.getByRole("switch", { name: "Paper Sun for Claude" });
     await expect.element(toggle).not.toBeChecked();
     await expect.element(gemini).not.toBeChecked();
+    await expect.element(claude).not.toBeChecked();
     await fixture.input(() => toggle.click());
     await expect.element(toggle).toBeChecked();
     await expect.element(gemini).not.toBeChecked();
@@ -2165,7 +2167,21 @@ describe("settings panels", () => {
     await fixture.input(() => gemini.click());
     await expect.element(gemini).toBeChecked();
     expect(save).toHaveBeenLastCalledWith(
-      expect.objectContaining({ celestialMode: true, geminiCelestialMode: true }),
+      expect.objectContaining({
+        celestialMode: true,
+        geminiCelestialMode: true,
+        claudePaperSun: false,
+      }),
+    );
+    // The caption is a label for the same switch as the illustration.
+    await fixture.input(() => page.getByText("Paper Sun", { exact: true }).click());
+    await expect.element(claude).toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        celestialMode: true,
+        geminiCelestialMode: true,
+        claudePaperSun: true,
+      }),
     );
     await fixture.input(() =>
       page.getByRole("button", { name: "Reset Celestial mode to default" }).click(),
@@ -2173,14 +2189,34 @@ describe("settings panels", () => {
     await expect.element(toggle).not.toBeChecked();
     await expect.element(gemini).toBeChecked();
     expect(save).toHaveBeenLastCalledWith(
-      expect.objectContaining({ celestialMode: false, geminiCelestialMode: true }),
+      expect.objectContaining({
+        celestialMode: false,
+        geminiCelestialMode: true,
+        claudePaperSun: true,
+      }),
     );
     await fixture.input(() =>
       page.getByRole("button", { name: "Reset Twin Suns for Gemini to default" }).click(),
     );
     await expect.element(gemini).not.toBeChecked();
+    await expect.element(claude).toBeChecked();
     expect(save).toHaveBeenLastCalledWith(
-      expect.objectContaining({ celestialMode: false, geminiCelestialMode: false }),
+      expect.objectContaining({
+        celestialMode: false,
+        geminiCelestialMode: false,
+        claudePaperSun: true,
+      }),
+    );
+    await fixture.input(() =>
+      page.getByRole("button", { name: "Reset Paper Sun for Claude to default" }).click(),
+    );
+    await expect.element(claude).not.toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        celestialMode: false,
+        geminiCelestialMode: false,
+        claudePaperSun: false,
+      }),
     );
     expect(updateClientSettings).not.toHaveBeenCalled();
   });

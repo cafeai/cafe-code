@@ -18,7 +18,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { render } from "vitest-browser-react";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { deferred } from "../../../test/deferred";
 import { ChatPaneContext } from "../../chatPaneContext";
 import {
@@ -345,6 +345,59 @@ function createComposerOwner(
   };
 }
 type ComposerOwner = ReturnType<typeof createComposerOwner>;
+const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+/** Use the real browser pointer, including the frame scaling Vitest applies.
+ * Enclose the whole press in the fixture lease so retirement always joins the
+ * matching release, even if a preview assertion or the press itself fails. */
+async function dragComposerEffort(
+  owner: ComposerOwner,
+  target: Element,
+  gesture: "raise" | "left" | "right",
+  whileHeld: () => Promise<void>,
+) {
+  await owner.observe("controls", () => page.elementLocator(target).hover());
+  await owner.observe("controls", async () => {
+    const box = target.getBoundingClientRect();
+    const point = (fraction: number, dy = 0) => {
+      let x = box.left + box.width * fraction;
+      let y = box.top + box.height / 2 + dy;
+      let frame = window.frameElement as HTMLElement | null;
+      while (frame) {
+        const bounds = frame.getBoundingClientRect();
+        x = bounds.left + (x + frame.clientLeft) * (bounds.width / frame.offsetWidth);
+        y = bounds.top + (y + frame.clientTop) * (bounds.height / frame.offsetHeight);
+        frame = frame.ownerDocument.defaultView?.frameElement as HTMLElement | null;
+      }
+      return { x, y };
+    };
+    const start = point(0.5);
+    const end = gesture === "raise" ? point(0.5, -44) : point(gesture === "left" ? 0.04 : 0.96);
+    const input = cdp();
+    const held = { button: "left", buttons: 1 } as const;
+    owner.assertActive();
+    try {
+      await input.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        ...start,
+        ...held,
+        clickCount: 1,
+      });
+      owner.assertActive();
+      await input.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...end, ...held });
+      owner.assertActive();
+      await whileHeld();
+    } finally {
+      await input.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        ...end,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+      });
+    }
+  });
+}
 
 async function mountComposer(
   width: number,
@@ -686,7 +739,6 @@ describe("provider-specific composer menu actions", () => {
       const selection = () => fixture.composerRef.current?.getSendContext().selectedModelSelection;
       const option = (id: string) => selection()?.options?.find((entry) => entry.id === id)?.value;
       const trigger = page.getByRole("button", { name: /Celestial mode/ });
-      const button = (name: string) => page.getByRole("button", { name, exact: true });
       const click = (name: string) => owner.observe("selection", () => button(name).click());
       expect(selection()).toMatchObject({ instanceId, model: sol });
       expect(trigger.elements()).toHaveLength(0);
@@ -794,7 +846,6 @@ describe("provider-specific composer menu actions", () => {
       );
       const selection = () => fixture.composerRef.current?.getSendContext().selectedModelSelection;
       const trigger = page.getByRole("button", { name: /Celestial mode/ });
-      const button = (name: string) => page.getByRole("button", { name, exact: true });
       const click = (name: string) => owner.observe("selection", () => button(name).click());
       expect(selection()).toMatchObject({ instanceId, model: neon });
       expect(trigger.elements()).toHaveLength(0);
@@ -854,6 +905,199 @@ describe("provider-specific composer menu actions", () => {
         expect.poll(selection).toMatchObject({ instanceId, model: hosted }),
       );
       expect(trigger.elements()).toHaveLength(0);
+      expect(fixture.onSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it("uses live Claude names and commits Paper Sun drags only on release for the same selector", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const instanceId = ProviderInstanceId.make("claude-work");
+      const opus = "claude-opus-preview";
+      const future = "claude-fixture-new-family";
+      const work: ServerProvider = {
+        ...provider("claudeAgent", instanceId, "Claude work"),
+        models: [
+          {
+            slug: opus,
+            name: "Claude Opus preview",
+            isCustom: false,
+            capabilities: createModelCapabilities({
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  label: "Reasoning",
+                  type: "select",
+                  currentValue: "high",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High" },
+                    { id: "xhigh", label: "Extra High" },
+                    { id: "max", label: "Max" },
+                    { id: "ultrathink", label: "Ultrathink" },
+                  ],
+                  promptInjectedValues: ["ultrathink"],
+                },
+                { id: "fastMode", label: "Fast Mode", type: "boolean" },
+              ],
+            }),
+          },
+          {
+            slug: future,
+            name: "Claude New Family preview",
+            isCustom: false,
+            capabilities: createModelCapabilities({
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  label: "Reasoning",
+                  type: "select",
+                  currentValue: "medium",
+                  options: [
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High" },
+                  ],
+                },
+              ],
+            }),
+          },
+        ],
+      };
+      const personal = provider("claudeAgent", "claudeAgent", "Claude personal");
+      const modelSelection = createModelSelection(instanceId, opus);
+      await using fixture = await mountComposer(
+        1100,
+        {
+          activeThread: { ...thread(), session: null, modelSelection },
+          activeThreadModelSelection: modelSelection,
+          providerStatuses: [personal, work],
+          settings: { ...DEFAULT_UNIFIED_SETTINGS, celestialMode: true, geminiCelestialMode: true },
+        },
+        owner,
+      );
+      const selection = () => fixture.composerRef.current?.getSendContext().selectedModelSelection;
+      const option = (id: string) => selection()?.options?.find((entry) => entry.id === id)?.value;
+      const click = (name: string) => owner.observe("selection", () => button(name).click());
+      const trigger = page.getByRole("button", { name: /Celestial mode/ });
+      const slider = page.getByRole("slider", { name: "Reasoning effort" });
+      const preview = (label: string) =>
+        owner.observe("assertion", () =>
+          expect.element(slider).toHaveAttribute("aria-valuetext", label),
+        );
+      expect(trigger.elements()).toHaveLength(0);
+      await fixture.update({ settings: { ...DEFAULT_UNIFIED_SETTINGS, claudePaperSun: true } });
+      await owner.observe("controls", () => trigger.click());
+      await preview("High");
+      expect(button("Ultrathink").elements()).toHaveLength(0);
+      // The native catalog can refresh while the panel is visible. The title
+      // must follow the refreshed display name without changing the wire ID.
+      await fixture.update({
+        providerStatuses: [
+          personal,
+          {
+            ...work,
+            models: work.models.map((row) =>
+              row.slug === opus ? Object.assign({}, row, { name: "Claude Opus updated" }) : row,
+            ),
+          },
+        ],
+      });
+      await owner.observe("assertion", () =>
+        expect.element(button("All models")).toHaveTextContent("Claude Opus updated"),
+      );
+      await dragComposerEffort(owner, slider.element(), "right", async () => {
+        await preview("Max");
+        expect(option("effort")).toBe("high");
+      });
+      await owner.observe("assertion", () => expect.poll(() => option("effort")).toBe("max"));
+      await click("Fast mode");
+      const art = document.querySelector<HTMLElement>(".claude-paper-art")!;
+      await dragComposerEffort(owner, art, "left", async () => {
+        await preview("Low");
+        expect(option("effort")).toBe("max");
+      });
+      await owner.observe("assertion", () => expect.poll(() => option("effort")).toBe("low"));
+      expect(option("fastMode")).toBe(true);
+      expect(selection()).toMatchObject({ instanceId, model: opus });
+
+      // A new native family is selectable before it has dedicated artwork.
+      // Neither the previous model's Fast switch nor its Low stop is offered.
+      await click("Next model");
+      await preview("Medium");
+      expect(button("All models").element()).toHaveTextContent("Claude New Family preview");
+      expect(button("Fast mode").elements()).toHaveLength(0);
+      expect(button("Low").elements()).toHaveLength(0);
+      const narrow = createModelSelection(instanceId, future, [{ id: "effort", value: "medium" }]);
+      expect(selection()).toEqual(narrow);
+      // Disabling the effect during capture retires this gesture. A late
+      // release must not update the selection in the conventional picker.
+      await dragComposerEffort(owner, slider.element(), "right", async () => {
+        await preview("High");
+        expect(selection()).toEqual(narrow);
+        await fixture.update({ settings: DEFAULT_UNIFIED_SETTINGS });
+      });
+      expect(trigger.elements()).toHaveLength(0);
+      expect(selection()).toEqual(narrow);
+      expect(fixture.composerRef.current?.readSnapshot().value).toBe(
+        "Unsent prompt must remain here",
+      );
+      expect(fixture.onSend).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps vertical effort dragging on the closed Claude trigger without opening Paper Sun", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const slug = "claude-opus-5-5";
+      const modelSelection = createModelSelection(instanceId, slug);
+      const claude: ServerProvider = {
+        ...provider("claudeAgent", instanceId, "Claude personal"),
+        models: [
+          {
+            slug,
+            name: "Claude Opus 5.5",
+            isCustom: false,
+            capabilities: createModelCapabilities({
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  label: "Reasoning",
+                  type: "select",
+                  currentValue: "low",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium" },
+                    { id: "high", label: "High" },
+                  ],
+                },
+              ],
+            }),
+          },
+        ],
+      };
+      await using fixture = await mountComposer(
+        1100,
+        {
+          activeThread: { ...thread(), session: null, modelSelection },
+          activeThreadModelSelection: modelSelection,
+          providerStatuses: [claude],
+          settings: { ...DEFAULT_UNIFIED_SETTINGS, claudePaperSun: true },
+        },
+        owner,
+      );
+      const selection = () => fixture.composerRef.current?.getSendContext().selectedModelSelection;
+      const trigger = page.getByRole("button", { name: /Celestial mode/ });
+      await dragComposerEffort(owner, trigger.element(), "raise", async () => {
+        expect(selection()?.options).toEqual([{ id: "effort", value: "low" }]);
+      });
+      await owner.observe("assertion", () =>
+        expect
+          .poll(selection)
+          .toEqual(createModelSelection(instanceId, slug, [{ id: "effort", value: "high" }])),
+      );
+      expect(trigger.element()).toHaveAttribute("aria-expanded", "false");
       expect(fixture.onSend).not.toHaveBeenCalled();
     });
   });
