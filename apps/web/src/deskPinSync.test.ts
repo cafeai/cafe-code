@@ -67,7 +67,9 @@ describe("Desk subagent pin synchronization", () => {
     const update = toWorkspaceDeskState(tabs("main", "other"), 2);
     expect(mergeWorkspaceDeskState(local, update).groups.g1?.sidebarView).toEqual(sidebarView);
     const promoted = toWorkspaceDeskState(tabs("main", "agent"), 3);
-    expect(mergeWorkspaceDeskState(local, promoted).groups.g1?.sidebarView).toBeUndefined();
+    const changed = mergeWorkspaceDeskState(local, promoted);
+    expect(changed.groups.g1?.sidebarView).toBeUndefined();
+    expect(changed.groups.g1?.activeTabKey).toBe(key("agent"));
   });
 
   it("preserves a view-only split on an echo of its collapsed projection", () => {

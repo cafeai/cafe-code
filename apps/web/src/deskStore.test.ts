@@ -43,6 +43,39 @@ function resizableStore() {
 }
 
 describe("Desk store", () => {
+  it("keeps passive migration local and preserves Focus through explicit pinning", () => {
+    const storage = createMemoryStorage();
+    const store = createDeskStore(() => storage);
+    const { bindEnvironment, dispatch, focusThread } = store.getState();
+    bindEnvironment(environmentId);
+    dispatch({ type: "sidebarMode", mode: "desk" });
+    const child = target();
+    if (child.kind !== "server") throw new Error("Expected a catalog chat");
+    const key = deskTabKey(child);
+    dispatch({ type: "open", target: child });
+    const notify = vi.fn();
+    const unsubscribe = subscribeDeskStructuralChanges(notify);
+    try {
+      dispatch({ type: "syncSubagents", keys: new Set([key]) });
+      expect(notify).not.toHaveBeenCalled();
+      focusThread(child.threadRef);
+      expect(store.getState().focusedThread).toEqual(child.threadRef);
+      dispatch({ type: "keepOpen", tabKey: key });
+      expect(store.getState().desk.groups.g1?.tabs).toEqual([]);
+      dispatch({ type: "open", target: child, subagent: "pin" });
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(store.getState().focusedThread).toEqual(child.threadRef);
+      expect(store.getState().desk.pinnedSubagentKeys).toEqual([key]);
+      dispatch({ type: "unpinSubagent", key });
+      expect(store.getState().desk.groups.g1?.sidebarView).toEqual(child);
+      expect(store.getState().focusedThread).toEqual(child.threadRef);
+      dispatch({ type: "reconcile", targets: [] });
+      expect(store.getState().focusedThread).toBeNull();
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("keeps Focus out of saved layout and retires it on navigation, removal or environment replacement", () => {
     const { store, writes } = resizableStore();
     const { dispatch, focusThread, bindEnvironment } = store.getState();

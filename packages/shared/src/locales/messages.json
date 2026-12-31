@@ -2409,7 +2409,7 @@
   },
   "Chat groups": {
     "message": "Chat groups",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1737"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1749"]
   },
   "Chat history": {
     "message": "Chat history",
@@ -3129,11 +3129,11 @@
   },
   "Close all tabs": {
     "message": "Close all tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1366"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1378"]
   },
   "Close all tabs in group": {
     "message": "Close all tabs in group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1360"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1372"]
   },
   "Close an open tab and try again.": {
     "message": "Close an open tab and try again.",
@@ -3160,7 +3160,7 @@
   },
   "Close other tabs": {
     "message": "Close other tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1314"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1326"]
   },
   "Close panel": {
     "message": "Close panel",
@@ -3182,26 +3182,26 @@
     "message": "Close tab",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:254",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1308"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1320"
     ]
   },
   "Close tab (chat keeps running)": {
     "message": "Close tab (chat keeps running)",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:508",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:631"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:643"
     ]
   },
   "Close tab {value0}": {
     "message": "Close tab {value0}",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:494",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:623"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:635"
     ]
   },
   "Close tabs to the right": {
     "message": "Close tabs to the right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1320"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1332"]
   },
   "Close this account's Cafe chats before changing its Muse sign-in.": {
     "message": "Close this account's Cafe chats before changing its Muse sign-in.",
@@ -6316,9 +6316,9 @@
   "Enlarge the window to restore all groups": {
     "message": "Enlarge the window to restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1763",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1777",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:874"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1775",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1789",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:886"
     ]
   },
   "Enlarge {alt}": {
@@ -7360,7 +7360,7 @@
     "locations": [
       "apps/web/src/components/desk/DeskFocusButton.tsx:15",
       "apps/web/src/components/desk/DeskSidebar.tsx:249",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1302",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1314",
       "apps/web/src/components/settings/settingsSearchIndex.ts:464"
     ]
   },
@@ -7733,7 +7733,7 @@
     "message": "Group name",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:660",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1864"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1876"
     ]
   },
   "Group projects": {
@@ -7750,7 +7750,7 @@
   },
   "Groups organize open chats without moving their projects.": {
     "message": "Groups organize open chats without moving their projects.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1840"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1852"]
   },
   "HEAD": {
     "message": "HEAD",
@@ -8441,7 +8441,7 @@
   },
   "Keep open": {
     "message": "Keep open",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1290"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1302"]
   },
   "Keep schedule": {
     "message": "Keep schedule",
@@ -9052,13 +9052,13 @@
   "Maximize group": {
     "message": "Maximize group",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1419",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:875"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1431",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:887"
     ]
   },
   "Maximize {value0}": {
     "message": "Maximize {value0}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:868"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:880"]
   },
   "Maximum concurrent subagents": {
     "message": "Maximum concurrent subagents",
@@ -9102,7 +9102,7 @@
   },
   "Merge into {group}": {
     "message": "Merge into {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1388"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1400"]
   },
   "Mermaid diagram": {
     "message": "Mermaid diagram",
@@ -9342,7 +9342,7 @@
   },
   "Move tab to {group}": {
     "message": "Move tab to {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1344"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1356"]
   },
   "Move the selected archive to Trash and keep its matching copy.": {
     "message": "Move the selected archive to Trash and keep its matching copy.",
@@ -9399,8 +9399,8 @@
   "Move {value0} group": {
     "message": "Move {value0} group",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:491",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:492"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:503",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:504"
     ]
   },
   "Move {value0} up": {
@@ -9645,7 +9645,7 @@
   },
   "New group from tabs to the right": {
     "message": "New group from tabs to the right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1336"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1348"]
   },
   "New model": {
     "message": "New model",
@@ -10550,7 +10550,7 @@
   },
   "Open a chat": {
     "message": "Open a chat",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1638"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1650"]
   },
   "Open a file from this command": {
     "message": "Open a file from this command",
@@ -10663,7 +10663,7 @@
   },
   "Open tabs": {
     "message": "Open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1884"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1896"]
   },
   "Open the Cafe Code releases page in your browser to install the DMG.": {
     "message": "Open the Cafe Code releases page in your browser to install the DMG.",
@@ -11318,13 +11318,13 @@
   },
   "Pin session information": {
     "message": "Pin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1428"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1440"]
   },
   "Pin to tab bar": {
     "message": "Pin to tab bar",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1281",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:429",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1293",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:441",
       "apps/web/src/components/desk/useOpenDeskSidebarChat.ts:17"
     ]
   },
@@ -12780,12 +12780,12 @@
     "message": "Rename chat…",
     "locations": [
       "apps/web/src/components/desk/DeskSidebar.tsx:242",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1296"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1308"
     ]
   },
   "Rename group": {
     "message": "Rename group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:841"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:853"]
   },
   "Rename group (F2)": {
     "message": "Rename group (F2)",
@@ -12797,7 +12797,7 @@
   },
   "Rename group…": {
     "message": "Rename group…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1382"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1394"]
   },
   "Rename project": {
     "message": "Rename project",
@@ -12808,7 +12808,7 @@
   },
   "Rename tab group": {
     "message": "Rename tab group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1838"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1850"]
   },
   "Rename {value0}": {
     "message": "Rename {value0}",
@@ -12824,8 +12824,8 @@
   "Reopen closed tab": {
     "message": "Reopen closed tab",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1372",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1643"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1384",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1655"
     ]
   },
   "Reorder {value0}": {
@@ -13033,7 +13033,7 @@
   },
   "Resize chat groups": {
     "message": "Resize chat groups",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:998"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1010"]
   },
   "Resize file preview": {
     "message": "Resize file preview",
@@ -13146,9 +13146,9 @@
   "Restore all groups": {
     "message": "Restore all groups",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1418",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:867",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:873"
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1430",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:879",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:885"
     ]
   },
   "Restore group": {
@@ -13157,7 +13157,7 @@
   },
   "Restore layout": {
     "message": "Restore layout",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1772"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1784"]
   },
   "Restore panel": {
     "message": "Restore panel",
@@ -13593,7 +13593,7 @@
       "apps/web/src/components/chat/ProposedPlanCard.tsx:286",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:292",
       "apps/web/src/components/chat/ThreadGoalControl.tsx:465",
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1870",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1882",
       "apps/web/src/components/settings/AgentsSettings.tsx:543",
       "apps/web/src/components/settings/ConnectionsSettings.tsx:1394",
       "apps/web/src/components/settings/GlobalMcpSettings.tsx:2182",
@@ -13949,11 +13949,11 @@
   },
   "Search open tabs": {
     "message": "Search open tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1890"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1902"]
   },
   "Search open tabs…": {
     "message": "Search open tabs…",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1378"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1390"]
   },
   "Search settings": {
     "message": "Search settings",
@@ -14041,7 +14041,7 @@
   },
   "Select a chat in this group.": {
     "message": "Select a chat in this group.",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1886"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1898"]
   },
   "Select a provider and model.": {
     "message": "Select a provider and model.",
@@ -15027,11 +15027,11 @@
   },
   "Split below": {
     "message": "Split below",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1330"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1342"]
   },
   "Split right": {
     "message": "Split right",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1329"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1341"]
   },
   "Stage: {stage}": {
     "message": "Stage: {stage}",
@@ -15526,7 +15526,7 @@
   },
   "Swap with {group}": {
     "message": "Swap with {group}",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1402"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1414"]
   },
   "Switch": {
     "message": "Switch",
@@ -15582,7 +15582,7 @@
   },
   "Tab actions": {
     "message": "Tab actions",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:905"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:917"]
   },
   "Tab bar": {
     "message": "Tab bar",
@@ -17549,13 +17549,13 @@
   "Unpin from tab bar": {
     "message": "Unpin from tab bar",
     "locations": [
-      "apps/web/src/components/desk/DeskWorkspace.tsx:1276",
+      "apps/web/src/components/desk/DeskWorkspace.tsx:1288",
       "apps/web/src/components/desk/useOpenDeskSidebarChat.ts:16"
     ]
   },
   "Unpin session information": {
     "message": "Unpin session information",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1427"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:1439"]
   },
   "Unpriced": {
     "message": "Unpriced",
@@ -20895,7 +20895,7 @@
   },
   "{value0} chat group": {
     "message": "{value0} chat group",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:938"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:950"]
   },
   "{value0} chats generating": {
     "message": "{value0} chats generating",
@@ -20967,7 +20967,7 @@
   },
   "{value0} tab actions": {
     "message": "{value0} tab actions",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:889"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:901"]
   },
   "{value0} tab group": {
     "message": "{value0} tab group",
@@ -20975,7 +20975,7 @@
   },
   "{value0} tabs": {
     "message": "{value0} tabs",
-    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:727"]
+    "locations": ["apps/web/src/components/desk/DeskWorkspace.tsx:739"]
   },
   "{value0} waiting on you. Everything else is moving on its own.": {
     "message": "{value0} waiting on you. Everything else is moving on its own.",

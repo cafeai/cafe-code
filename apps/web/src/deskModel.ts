@@ -1323,14 +1323,20 @@ export function hasNonDefaultWorkspaceDeskStructure(desk: DeskState): boolean {
  * complete merge (and again after conflict resolution) so a tab in any
  * pane takes precedence, and a closed pane never displaces a sibling. */
 function retainLocalSidebarViews(local: DeskState, merged: DeskState): DeskState {
-  let next = merged;
+  let groups: Record<string, DeskGroup> | undefined;
   for (const { id, sidebarView } of Object.values(local.groups)) {
     if (!sidebarView || sidebarView.threadRef.environmentId !== merged.environmentId) continue;
-    const group = ownGroup(next, id);
-    if (!group || group.sidebarView || deskGroupForTab(next, deskTabKey(sidebarView))) continue;
-    next = { ...next, groups: { ...next.groups, [id]: { ...group, sidebarView } } };
+    const group = ownGroup(merged, id);
+    if (!group || group.sidebarView) continue;
+    // Pinning the displayed chat from another client changes its membership,
+    // not the document on screen. Never mount it again in a second pane.
+    const key = deskTabKey(sidebarView);
+    const owner = deskGroupForTab(merged, key);
+    if (owner && owner.id !== id) continue;
+    groups ??= { ...merged.groups };
+    groups[id] = owner ? { ...group, activeTabKey: key } : { ...group, sidebarView };
   }
-  return next;
+  return groups ? { ...merged, groups } : merged;
 }
 
 /**

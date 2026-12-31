@@ -72,6 +72,7 @@ import {
   type SidebarThreadGroupNode,
 } from "../sidebar/threadGroups.logic";
 import { useSettings } from "../../hooks/useSettings";
+import { useDevicePreferencesHydrated } from "../../hooks/devicePreferencesState";
 import { useIsMobile } from "../../hooks/useMediaQuery";
 import {
   DraftId,
@@ -162,6 +163,7 @@ function useDeskRouteSync() {
   const navigate = useNavigate();
   const chatClickBehavior = useSettings((settings) => settings.chatClickBehavior);
   const behavior = useSettings((s) => s.subagentTabBehavior);
+  const preferencesReady = useDevicePreferencesHydrated();
   const threads = useWorkspaceSidebarThreads();
   const index = useMemo(() => buildSidebarThreadGroupIndex(threads), [threads]);
   const environmentId = useWorkspaceEnvironmentId();
@@ -268,8 +270,11 @@ function useDeskRouteSync() {
 
   // Apply the same classification to old layouts, remote snapshots and
   // chat opens outside the sidebar. Ignore unresolved or archived families.
+  // The desktop preference read may settle after the server's catalog.
+  // Never retire tabs using an interim default during that interval.
   useLayoutEffect(() => {
     if (
+      !preferencesReady ||
       !environmentId ||
       !bootstrapped ||
       desk.environmentId !== environmentId ||
@@ -290,11 +295,17 @@ function useDeskRouteSync() {
     }
     if (keys.size && useDeskStore.getState().desk === desk)
       dispatch({ type: "syncSubagents", keys });
-  }, [bootstrapped, environmentId, desk, behavior, index, dispatch]);
+  }, [preferencesReady, bootstrapped, environmentId, desk, behavior, index, dispatch]);
 
   useEffect(() => {
     if (!environmentId || !bootstrapped || desk.environmentId !== environmentId) return;
     if (lastRoute.current !== routeKey) {
+      if (
+        !preferencesReady &&
+        target?.kind === "server" &&
+        index.nestedThreadKeys.has(scopedThreadKey(target.threadRef))
+      )
+        return;
       lastRoute.current = routeKey;
       const isRouteEcho = expectedRoute.current === routeKey;
       expectedRoute.current = null;
@@ -393,6 +404,7 @@ function useDeskRouteSync() {
     drafts,
     readyDrafts,
     chatClickBehavior,
+    preferencesReady,
     behavior,
     index,
     dispatch,
@@ -1277,7 +1289,7 @@ export default function DeskWorkspace() {
         type: "unpinSubagent",
         key,
       });
-    } else if (agent && target) {
+    } else if (agent && target && deskOpenPolicy === "tabs") {
       item("pin-tab", uiText("Pin to tab bar", undefined, undefined, uiLocale), {
         type: "open",
         target,
@@ -1359,13 +1371,13 @@ export default function DeskWorkspace() {
       "close-group",
       uiText("Close all tabs in group", undefined, undefined, uiLocale),
       { type: "closeGroup", groupId },
-      !group.tabs.length,
+      !group.tabs.length && !group.sidebarView,
     );
     item(
       "close-all",
       uiText("Close all tabs", undefined, undefined, uiLocale),
       { type: "closeAll" },
-      !hasTabs,
+      !hasTabs && !Object.values(current.groups).some((pane) => pane.sidebarView),
     );
     item(
       "reopen",

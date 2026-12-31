@@ -426,6 +426,9 @@ export function createDeskStore(resolveStorage: () => StateStorage | null = brow
         return;
       }
       const structuralChanged =
+        // A passive conversion of legacy or remotely opened tabs belongs
+        // to this device. It must not immediately close another window's chat.
+        action.type !== "syncSubagents" &&
         action.type !== "reconcile" &&
         !areWorkspaceDeskStructuresEqual(
           toWorkspaceDeskState(current, 0),
