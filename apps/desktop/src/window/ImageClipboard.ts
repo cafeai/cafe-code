@@ -57,7 +57,7 @@ async function readGif(
   }
 }
 
-function gifBytes(value: unknown): Buffer | undefined {
+function gifBytes(value: unknown): Buffer<ArrayBuffer> | undefined {
   if (
     !(value instanceof ArrayBuffer) ||
     value.byteLength < 14 ||
@@ -81,13 +81,14 @@ function gifBytes(value: unknown): Buffer | undefined {
   return bytes;
 }
 
-/** One window owns one outstanding read. Navigation, renderer retirement and
- * every newer menu synchronously revoke publication, including same-URL reloads.
+/** One window owns one outstanding copy. Navigation, renderer retirement and
+ * every newer menu synchronously revoke reads before native write admission.
+ * An already submitted OS write cannot be cancelled or safely reversed.
  * Nothing reads the user's clipboard or writes an image to a temporary file. */
 export function makeImageClipboard(
   contents: Electron.WebContents,
   rendererUrl: URL,
-  clipboard: Pick<Electron.Clipboard, "writeBuffer"> = Electron.clipboard,
+  clipboard: Pick<Electron.Clipboard, "write"> = Electron.clipboard,
   platform = process.platform,
 ) {
   let revision = 0;
@@ -168,7 +169,13 @@ export function makeImageClipboard(
                 : platform === "win32"
                   ? "GIF"
                   : "image/gif";
-            clipboard.writeBuffer(format, bytes);
+            // Only the main process selects the raw native format. Using
+            // Electron's OS format preserves every frame and avoids treating
+            // a platform clipboard name as a web custom format. Hold the
+            // window's single pending slot through the asynchronous commit.
+            const mime = `electron application/osclipboard;format="${format}"`;
+            const blob = new Blob([bytes], { type: "image/gif" });
+            await clipboard.write([new Electron.ClipboardItem({ [mime]: blob })]);
           }
           return "copied";
         } catch {

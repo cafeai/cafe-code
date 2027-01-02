@@ -10,7 +10,9 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import * as Electron from "electron";
+import * as Effect from "effect/Effect";
 
+import { nativeSafeStorage } from "../electron/ElectronSafeStorage.ts";
 import { auditPackagedDesktopArtifact } from "./DesktopArtifactAudit.ts";
 
 export const DESKTOP_RUNTIME_SELF_TEST_SWITCH = "--cafe-runtime-self-test";
@@ -112,10 +114,11 @@ async function runSqliteRoundTrip(): Promise<boolean> {
 }
 
 async function runSafeStorageRoundTrip(): Promise<boolean> {
-  if (!Electron.safeStorage.isEncryptionAvailable()) return false;
+  // Exercise the same platform and key-provider checks as saved credentials.
+  if (!(await Effect.runPromise(nativeSafeStorage.isEncryptionAvailable))) return false;
   const value = `cafecode-safe-storage-${randomUUID()}`;
-  const encrypted = Electron.safeStorage.encryptString(value);
-  return encrypted.length > 0 && Electron.safeStorage.decryptString(encrypted) === value;
+  const encrypted = await Effect.runPromise(nativeSafeStorage.encryptString(value));
+  return (await Effect.runPromise(nativeSafeStorage.decryptString(encrypted))) === value;
 }
 
 export function packagedWindowsManagedRuntimePresent(resourcesPath: string, arch: string) {

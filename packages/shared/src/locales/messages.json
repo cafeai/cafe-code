@@ -4028,13 +4028,13 @@
   "Copy": {
     "message": "Copy",
     "locations": [
-      "apps/desktop/src/window/DesktopWindow.ts:321",
+      "apps/desktop/src/window/DesktopWindow.ts:325",
       "apps/web/src/components/MermaidBlock.tsx:447"
     ]
   },
   "Copy Image": {
     "message": "Copy Image",
-    "locations": ["apps/desktop/src/window/DesktopWindow.ts:308"]
+    "locations": ["apps/desktop/src/window/DesktopWindow.ts:312"]
   },
   "Copy JSON": {
     "message": "Copy JSON",
@@ -5158,7 +5158,7 @@
   },
   "Cut": {
     "message": "Cut",
-    "locations": ["apps/desktop/src/window/DesktopWindow.ts:320"]
+    "locations": ["apps/desktop/src/window/DesktopWindow.ts:324"]
   },
   "Daemon queue": {
     "message": "Daemon queue",
@@ -10981,7 +10981,7 @@
   },
   "PNG image": {
     "message": "PNG image",
-    "locations": ["apps/desktop/src/ipc/methods/imageExport.ts:51"]
+    "locations": ["apps/desktop/src/ipc/methods/imageExport.ts:53"]
   },
   "Package details": {
     "message": "Package details",
@@ -11157,7 +11157,7 @@
   },
   "Paste": {
     "message": "Paste",
-    "locations": ["apps/desktop/src/window/DesktopWindow.ts:322"]
+    "locations": ["apps/desktop/src/window/DesktopWindow.ts:326"]
   },
   "Paste a one-time token or pairing secret": {
     "message": "Paste a one-time token or pairing secret",
@@ -13668,11 +13668,11 @@
   },
   "Save dictation text": {
     "message": "Save dictation text",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:865"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:873"]
   },
   "Save image": {
     "message": "Save image",
-    "locations": ["apps/desktop/src/ipc/methods/imageExport.ts:49"]
+    "locations": ["apps/desktop/src/ipc/methods/imageExport.ts:51"]
   },
   "Save key": {
     "message": "Save key",
@@ -14087,7 +14087,7 @@
   },
   "Select All": {
     "message": "Select All",
-    "locations": ["apps/desktop/src/window/DesktopWindow.ts:323"]
+    "locations": ["apps/desktop/src/window/DesktopWindow.ts:327"]
   },
   "Select a chat in this group.": {
     "message": "Select a chat in this group.",
@@ -15778,7 +15778,7 @@
   },
   "Text": {
     "message": "Text",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:867"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:875"]
   },
   "That code was not accepted. Enter a new authenticator code or an unused recovery code.": {
     "message": "That code was not accepted. Enter a new authenticator code or an unused recovery code.",
@@ -17506,7 +17506,7 @@
   },
   "Unavailable in this window.": {
     "message": "Unavailable in this window.",
-    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:941"]
+    "locations": ["apps/desktop/src/dictation/GlobalDictationCoordinator.ts:949"]
   },
   "Unavailable timezone": {
     "message": "Unavailable timezone",

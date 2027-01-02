@@ -17,18 +17,18 @@ import { fileURLToPath } from "node:url";
 // unit-test graph. Synchronizing package declarations alone cannot detect a
 // stale/skipped Electron download. Invoke the executable resolved from the
 // desktop workspace and verify its own runtime report instead.
-// The release's DEPS names Node 24.22.1; its build arguments declare ABI 148.
+// The release's DEPS names Node 24.24.0; its build arguments declare ABI 150.
 // These reviewed source identities are expectations, not a substitute for the
 // installed executable's own bounded report below.
-// https://github.com/electron/electron/blob/v43.8.4/DEPS
-// https://github.com/electron/electron/blob/v43.8.4/build/args/all.gn
-const REVIEWED_ELECTRON_VERSION = "43.8.4";
-const REVIEWED_NODE_FLOOR = [24, 22, 1] as const;
-const REVIEWED_NATIVE_ABI = "148";
+// https://github.com/electron/electron/blob/v45.8.3/DEPS
+// https://github.com/electron/electron/blob/v45.8.3/build/args/all.gn
+const REVIEWED_ELECTRON_VERSION = "45.8.3";
+const REVIEWED_NODE_FLOOR = [24, 24, 0] as const;
+const REVIEWED_NATIVE_ABI = "150";
 // These checks observe the reviewed bundled Undici identity and Brotli fix
 // marker. They do not independently prove the complete native binary's code.
 // The Brotli version string remains 1.2.0 even when Node's backport is present.
-const REVIEWED_UNDICI_VERSION = "7.30.1";
+const REVIEWED_UNDICI_VERSION = "7.30.4";
 const REVIEWED_BROTLI_BLOCK_SWITCH = -17;
 const PROCESS_TIMEOUT_MS = 30_000;
 const OUTPUT_LIMIT_BYTES = 4096;
@@ -75,7 +75,7 @@ export function validateElectronQualificationPins(pins: ElectronPins): string {
     [pins.desktop, pins.server, pins.packaging].some((pin) => pin !== REVIEWED_ELECTRON_VERSION)
   ) {
     throw new ElectronQualificationError(
-      "All three Electron declarations must match the reviewed 43.8.4 release.",
+      "All three Electron declarations must match the reviewed 45.8.3 release.",
     );
   }
   return REVIEWED_ELECTRON_VERSION;
@@ -117,7 +117,7 @@ export function validateElectronRuntimeReport(stdout: string): ElectronRuntimeRe
     minor < REVIEWED_NODE_FLOOR[1] ||
     (minor === REVIEWED_NODE_FLOOR[1] && patch < REVIEWED_NODE_FLOOR[2])
   ) {
-    throw new ElectronQualificationError("Bundled Node must remain Node 24 at or above 24.22.1.");
+    throw new ElectronQualificationError("Bundled Node must remain Node 24 at or above 24.24.0.");
   }
   if (report.modules !== REVIEWED_NATIVE_ABI) {
     throw new ElectronQualificationError("Installed Electron has an unqualified native addon ABI.");
@@ -230,6 +230,32 @@ async function readPackageElectronPin(relativePath: string, section: string): Pr
   return asRecord(asRecord(JSON.parse(contents))?.[section])?.electron;
 }
 
+// The downloaded binary can run even when the packaging tool's registry
+// predates this Electron major. Resolve from the same dependency owners as
+// the staged workspace, so a newer unrelated hoisted copy cannot mask that.
+function installedRebuildAbi(version: string): unknown {
+  let owner = createRequire(new URL("../packaging/desktop-runtime/package.json", import.meta.url));
+  for (const dependency of ["electron-builder", "app-builder-lib", "@electron/rebuild"]) {
+    owner = createRequire(owner.resolve(dependency));
+  }
+  const registry: unknown = owner("node-abi");
+  const lookup = asRecord(registry)?.getAbi;
+  return typeof lookup === "function" ? lookup(version, "electron") : undefined;
+}
+
+export function validateElectronRebuildAbi(
+  lookup: (version: string) => unknown = installedRebuildAbi,
+): void {
+  try {
+    if (lookup(REVIEWED_ELECTRON_VERSION) === REVIEWED_NATIVE_ABI) return;
+  } catch {
+    // Registry misses throw and may expose native paths. Use one bounded error.
+  }
+  throw new ElectronQualificationError(
+    "Desktop packaging cannot resolve the reviewed Electron ABI.",
+  );
+}
+
 export async function qualifyInstalledElectronRuntime(): Promise<ElectronRuntimeReport> {
   const [desktop, server, packaging] = await Promise.all([
     readPackageElectronPin("../apps/desktop/package.json", "dependencies"),
@@ -237,6 +263,7 @@ export async function qualifyInstalledElectronRuntime(): Promise<ElectronRuntime
     readPackageElectronPin("../packaging/desktop-runtime/package.json", "devDependencies"),
   ]);
   validateElectronQualificationPins({ desktop, server, packaging });
+  validateElectronRebuildAbi();
   const desktopRequire = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
   const packageFile = desktopRequire.resolve("electron/package.json");
   const packageRoot = dirname(packageFile);

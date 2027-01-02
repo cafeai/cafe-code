@@ -77,6 +77,18 @@ describe("TrustedAudioPermissionPolicy", () => {
     });
     assert.deepEqual(result.mock.calls, [[true]]);
 
+    // Screen capture can carry audio without video. A microphone grant
+    // must not authorize system audio, even for the exact trusted panel.
+    assert.isFalse(check(panel.webContents, "display-capture", origin.origin, details));
+    result.mockClear();
+    request(panel.webContents, "display-capture", result, {
+      isMainFrame: true,
+      requestingUrl: `${origin.origin}/`,
+      securityOrigin: origin.origin,
+      mediaTypes: ["audio"],
+    });
+    assert.deepEqual(result.mock.calls, [[false]]);
+
     result.mockClear();
     request(panel.webContents, "media", result, {
       isMainFrame: true,

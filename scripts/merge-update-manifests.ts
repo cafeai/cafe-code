@@ -36,7 +36,16 @@ export function mergePlatformUpdateManifests(
   primary: UpdateManifest,
   secondary: UpdateManifest,
 ): UpdateManifest {
-  return mergeUpdateManifests(primary, secondary, getPlatformLabel(platform));
+  const merged = mergeUpdateManifests(primary, secondary, getPlatformLabel(platform));
+  if (platform !== "mac") return merged;
+  // Electron 45 needs macOS 13+. electron-updater compares this field to
+  // os.release() (Darwin 22), not the marketing version in Info.plist.
+  // Never publish an ambiguous or lower threshold from a stale input.
+  const minimum = merged.extras.minimumSystemVersion;
+  if (minimum !== undefined && minimum !== "22.0.0") {
+    throw new Error("Unexpected minimum Darwin version in macOS update manifests.");
+  }
+  return { ...merged, extras: { ...merged.extras, minimumSystemVersion: "22.0.0" } };
 }
 
 export function serializePlatformUpdateManifest(

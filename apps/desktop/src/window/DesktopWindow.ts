@@ -256,8 +256,8 @@ const make = Effect.gen(function* () {
     trustAudioWebContents(window.webContents, rendererUrl, { fullscreen: true });
 
     // Native macOS fullscreen is distinct from document.fullscreenElement.
-    // Electron 43 does not reliably expose it through display-mode media
-    // queries (electron/electron#51396). Notify only this window's renderer
+    // Keep native events authoritative even on releases where display-mode
+    // queries miss it (electron/electron#51396). Notify only this window's renderer
     // after the asynchronous native transition finishes; reloads read the
     // current state through the separately trusted read-only IPC method.
     const publishFullScreen = () => {
@@ -296,7 +296,11 @@ const make = Effect.gen(function* () {
           {
             label: uiText("Copy Link"),
             click: () => {
-              void runPromise(electronShell.copyText(params.linkURL));
+              void runPromise(
+                electronShell
+                  .copyText(params.linkURL)
+                  .pipe(Effect.catch(() => logWindowWarning("link copy failed"))),
+              );
             },
           },
           { type: "separator" },

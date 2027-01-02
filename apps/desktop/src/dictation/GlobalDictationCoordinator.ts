@@ -851,7 +851,15 @@ export const installGlobalDictationCoordinator = Effect.gen(function* () {
         panel.actionBusy = true;
         try {
           if (action.action === "copy") {
-            clipboard.writeText(action.text);
+            // Keep the review and its insertion target available until the
+            // asynchronous native write succeeds. Never leak draft details
+            // through a rejected IPC invocation or write the text twice.
+            try {
+              await clipboard.writeText(action.text);
+            } catch {
+              return { ok: false, reason: "clipboard_unavailable" };
+            }
+            if (active !== panel || disposed) return { ok: false, reason: "cancelled" };
             await panel.target.discard();
             panel.insertAvailable = false;
             sendPanel(panel, { type: "review", sessionId: panel.id, insertAvailable: false });

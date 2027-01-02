@@ -1,11 +1,15 @@
 # Desktop Releases And Updates
 
-Last updated: 2026-11-05 12:01:08 JST (UTC+0900)
+Last updated: 2027-01-02 JST (UTC+0900)
 
 Cafe Code publishes desktop artifacts from version tags. macOS apps are Developer ID signed and
 notarized; Windows and Linux artifacts remain unsigned. Stable tags use
 `vX.Y.Z`; nightly tags use `vX.Y.Z-nightly.YYYYMMDD.N` with `N >= 1`. The release workflow builds
 Windows x64 NSIS, macOS arm64/x64 DMG plus updater ZIP, and Linux x64 AppImage.
+Electron 45 requires [macOS 13 or later](https://www.electronjs.org/docs/latest/breaking-changes#removed-macos-12-support).
+Include the new minimum in the first release notes for this runtime. The
+merged macOS feed uses Darwin 22.0.0 because electron-updater compares the
+minimum against the kernel release from Node's `os.release()`.
 Published Linux artifacts are limited to x64 AppImage; local Debian and Arch
 build helpers and the `cafe-code up` user installer are documented in
 [Linux packaging](linux-packaging.md). The installer verifies a tag-bound

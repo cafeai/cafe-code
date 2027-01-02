@@ -1490,7 +1490,7 @@ export class ElectronVisualizationSurface implements VisualizationSurface {
       display.scaleFactor,
     );
     if (!displayTuple) throw new Error("Visualization capture was refused.");
-    // Electron 43's native CapturePage uses the view's configured device scale.
+    // Electron 45's native CapturePage uses the view's configured device scale.
     // A private preview is explicitly configured at 1x above; visible viewers
     // retain the original display-DPR tuple and every surrounding owner guard.
     const tuple = this.previewWindow

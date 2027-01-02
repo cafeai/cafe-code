@@ -14,12 +14,14 @@ const copyPngMethod = makeIpcMethod({
   payload: PngBytesSchema,
   result: Schema.Void,
   handler: (png) =>
-    Effect.try({
+    Effect.tryPromise({
       try: () => {
-        const { image } = decodePng(png, (bytes) => Electron.nativeImage.createFromBuffer(bytes));
-        // The sole native clipboard operation is a write after independent PNG
-        // admission and decoding. Never inspect/read the user's old clipboard.
-        Electron.clipboard.writeImage(image);
+        const { bytes } = decodePng(png, (data) => Electron.nativeImage.createFromBuffer(data));
+        // Electron now accepts encoded image bytes. Only publish our bounded,
+        // independently decoded snapshot with a main-owned MIME type. Wait
+        // for the single write before acknowledging the IPC request.
+        const blob = new Blob([new Uint8Array(bytes)], { type: "image/png" });
+        return Electron.clipboard.write([new Electron.ClipboardItem({ "image/png": blob })]);
       },
       catch: () => new PngExportError(),
     }),

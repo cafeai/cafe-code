@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as Data from "effect/Data";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -263,11 +264,19 @@ function openWithElectronShell(externalUrl: string): Effect.Effect<boolean> {
   );
 }
 
+/** Clipboard text may contain secrets. Never propagate native failure details
+ * or the submitted text to the renderer, logs, or an unhandled rejection. */
+export class ClipboardWriteError extends Data.TaggedError("ClipboardWriteError")<{}> {
+  override get message() {
+    return "The text could not be copied.";
+  }
+}
+
 export interface ElectronShellShape {
   readonly openExternal: (rawUrl: unknown) => Effect.Effect<boolean>;
   readonly openPath: (rawPath: unknown) => Effect.Effect<boolean>;
   readonly revealPath: (rawPath: unknown) => Effect.Effect<boolean>;
-  readonly copyText: (text: string) => Effect.Effect<void>;
+  readonly copyText: (text: string) => Effect.Effect<void, ClipboardWriteError>;
 }
 
 export class ElectronShell extends Context.Service<ElectronShell, ElectronShellShape>()(
@@ -396,8 +405,9 @@ const make = (
         return revealed;
       }),
     copyText: (text) =>
-      Effect.sync(() => {
-        Electron.clipboard.writeText(text);
+      Effect.tryPromise({
+        try: () => Electron.clipboard.writeText(text),
+        catch: () => new ClipboardWriteError(),
       }),
   });
 

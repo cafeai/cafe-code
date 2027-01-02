@@ -140,11 +140,18 @@ qualification. Before merging a `Node.js LTS` proposal:
    arbitrary post-upgrade commands stay disabled. Coordinate major proposals
    with the declaration group and keep pending/incomplete updates unmerged.
 
-As of 2026-10-23, the standalone development pin is Node **24.22.1** (Krypton),
-the October security release; Node 26 remains Current. Future LTS promotions remain eligible without
-editing a fixed major constraint. This is an update policy and review gate, not
-a guarantee that every release is installed instantly or that the bot has
-processed a hosted job. Both default-branch config and dev changes must be
+As of 2027-01-02 the standalone development pin is the
+[Node 24.24.0 security release](https://nodejs.org/en/blog/release/v24.24.0).
+The managed Windows archives and the Linux relay use the same
+[distribution manifest](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt).
+[Electron 45.8.3](https://github.com/electron/electron/releases/tag/v45.8.3)
+embeds Node 24.24.0 and Undici 7.30.4 with native ABI 150. Run
+`node scripts/qualify-electron-runtime.ts` to check the installed executable
+and the ABI lookup used by the desktop packager. The migration requires
+[node-abi 4.45.0](https://github.com/electron/node-abi/releases/tag/v4.45.0)
+in the locked rebuild toolchain. Moving to Node 26 LTS requires a coordinated
+major review, including the Arch package family and native builds.
+Both default-branch config and dev changes must be
 published; changing only dev's config does not activate the rule.
 
 Electron's embedded Node is not the standalone distribution and cannot be
@@ -407,7 +414,7 @@ and [Mend job processing](https://docs.mend.io/wsk/renovate-ee-job-processing-in
 ## Electron archive transport retry patch
 
 The checked-in [@electron/get patch](../.yarn/patches/electron-get-transient-download.patch)
-targets only the exact `5.0.0` FetchDownloader consumed by pinned Electron `43.8.4`.
+targets only the exact `5.0.0` FetchDownloader consumed by pinned Electron `45.8.3`.
 It permits at most three attempts for default or explicit GET requests receiving
 HTTP 502, 503 or 504 before any archive body is streamed. The two delays use the
 actual clock: 250 ms, then 500 ms. The rejected response body is cancelled and joined

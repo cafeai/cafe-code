@@ -191,10 +191,10 @@ export function makeDesktopNotifications(options: DesktopNotificationsOptions = 
         }
         if (active.size >= MAX_NOTIFICATIONS) active.values().next().value?.retire();
 
-        // Electron 43.8.4's NotificationPresenterMac requests native alert,
+        // Electron 45.8.3's NotificationPresenterMac requests native alert,
         // sound and badge authorization when first created. Its `show` callback
         // is OS scheduling acceptance, not proof of a visible banner:
-        // https://github.com/electron/electron/blob/v43.8.4/shell/browser/notifications/mac/cocoa_notification.mm
+        // https://github.com/electron/electron/blob/v45.8.3/shell/browser/notifications/mac/cocoa_notification.mm
         notification = new Electron.Notification({ title: input.title, body: input.body });
         const onShow = () => {
           if (isCurrent()) finish("sent");

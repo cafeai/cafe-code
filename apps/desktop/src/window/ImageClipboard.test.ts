@@ -5,7 +5,10 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { CHAT_IMAGE_MAX_BYTES } from "@cafecode/contracts";
 
+import { expectImageWrite } from "../imageExport/__fixtures__/clipboard.ts";
 import { makeImageClipboard } from "./ImageClipboard.ts";
+
+vi.mock("electron", () => import("../imageExport/__fixtures__/clipboard.ts"));
 
 // Two differently colored frames plus their timing/loop extension. The whole
 // encoded file, rather than a decoded frame, must survive the clipboard write.
@@ -36,7 +39,7 @@ function response(bytes: Uint8Array, chunkSize = bytes.length): Response {
 function fixture(platform: NodeJS.Platform = "darwin") {
   const frame = { frameToken: "document-1", detached: false, url: RENDERER_URL.href };
   const fetchImage = vi.fn(async () => response(GIF));
-  const clipboard = { writeBuffer: vi.fn() };
+  const clipboard = { write: vi.fn<Electron.Clipboard["write"]>().mockResolvedValue(undefined) };
   const contents = Object.assign(new EventEmitter(), {
     mainFrame: frame,
     isDestroyed: vi.fn(() => false),
@@ -66,7 +69,9 @@ function fixture(platform: NodeJS.Platform = "darwin") {
     mediaType: "image",
     hasImageContents: true,
   } as unknown as Electron.ContextMenuParams;
-  return { contents, clipboard, fetchImage, controller, params };
+  const expectGif = (format = "com.compuserve.gif") =>
+    expectImageWrite(clipboard.write, `electron application/osclipboard;format="${format}"`, GIF);
+  return { contents, clipboard, fetchImage, controller, params, expectGif };
 }
 
 describe("native image context-menu clipboard", () => {
@@ -79,7 +84,7 @@ describe("native image context-menu clipboard", () => {
     // Exercise signature/header and animation data spanning stream boundaries.
     f.fetchImage.mockImplementationOnce(async () => response(GIF, 1));
     expect(await f.controller.capture(f.params)()).toBe("copied");
-    expect(f.clipboard.writeBuffer).toHaveBeenCalledExactlyOnceWith(format, GIF);
+    await f.expectGif(format);
     expect(f.contents.copyImageAt).not.toHaveBeenCalled();
     expect(f.contents.executeJavaScriptInIsolatedWorld).toHaveBeenCalledOnce();
   });
@@ -90,7 +95,17 @@ describe("native image context-menu clipboard", () => {
     expect(await f.controller.capture(f.params)()).toBe("copied");
     expect(f.fetchImage).toHaveBeenCalledWith(f.params.srcURL, { signal: expect.any(AbortSignal) });
     expect(f.contents.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled();
-    expect(f.clipboard.writeBuffer).toHaveBeenCalledExactlyOnceWith("com.compuserve.gif", GIF);
+    await f.expectGif();
+  });
+
+  it("handles an asynchronous clipboard refusal without falling back or losing the next gesture", async () => {
+    const f = fixture();
+    f.clipboard.write.mockRejectedValueOnce(new Error("private native clipboard detail"));
+    expect(await f.controller.capture(f.params)()).toBe("failed");
+    expect(f.contents.copyImageAt).not.toHaveBeenCalled();
+    expect(f.clipboard.write).toHaveBeenCalledOnce();
+    expect(await f.controller.capture(f.params)()).toBe("copied");
+    expect(f.clipboard.write).toHaveBeenCalledTimes(2);
   });
 
   it("retains native copying for other image formats and cancels the unread body", async () => {
@@ -109,7 +124,7 @@ describe("native image context-menu clipboard", () => {
     expect(await f.controller.capture(f.params)()).toBe("copied");
     expect(f.contents.copyImageAt).toHaveBeenCalledExactlyOnceWith(12, 34);
     expect(cancel).toHaveBeenCalledOnce();
-    expect(f.clipboard.writeBuffer).not.toHaveBeenCalled();
+    expect(f.clipboard.write).not.toHaveBeenCalled();
   });
 
   it("keeps child-frame images outside the application's original-byte reader", async () => {
@@ -119,7 +134,7 @@ describe("native image context-menu clipboard", () => {
     expect(f.contents.copyImageAt).toHaveBeenCalledExactlyOnceWith(12, 34);
     expect(f.fetchImage).not.toHaveBeenCalled();
     expect(f.contents.executeJavaScriptInIsolatedWorld).not.toHaveBeenCalled();
-    expect(f.clipboard.writeBuffer).not.toHaveBeenCalled();
+    expect(f.clipboard.write).not.toHaveBeenCalled();
   });
 
   it.each(["oversized", "truncated", "invalid-dimensions", "unreadable"])(
@@ -137,7 +152,7 @@ describe("native image context-menu clipboard", () => {
         f.fetchImage.mockResolvedValueOnce(response(bytes));
       }
       expect(await f.controller.capture(f.params)()).toBe("failed");
-      expect(f.clipboard.writeBuffer).not.toHaveBeenCalled();
+      expect(f.clipboard.write).not.toHaveBeenCalled();
       expect(f.contents.copyImageAt).not.toHaveBeenCalled();
     },
   );
@@ -166,7 +181,7 @@ describe("native image context-menu clipboard", () => {
       if (retirement === "destroyed") f.contents.emit("destroyed");
       finish(response(GIF));
       expect(await pending).toBe("cancelled");
-      expect(f.clipboard.writeBuffer).not.toHaveBeenCalled();
+      expect(f.clipboard.write).not.toHaveBeenCalled();
       expect(f.contents.copyImageAt).not.toHaveBeenCalled();
     },
   );
@@ -180,7 +195,7 @@ describe("native image context-menu clipboard", () => {
     f.fetchImage.mockRejectedValueOnce(new Error("failed"));
     expect(await f.controller.capture(f.params)()).toBe("failed");
     expect(await f.controller.capture(f.params)()).toBe("copied");
-    expect(f.clipboard.writeBuffer).toHaveBeenCalledExactlyOnceWith("com.compuserve.gif", GIF);
+    await f.expectGif();
   });
 
   it("expires a delayed renderer result and admits a later fresh gesture", async () => {
@@ -189,13 +204,13 @@ describe("native image context-menu clipboard", () => {
     try {
       now.mockReturnValueOnce(0).mockReturnValueOnce(15_001);
       expect(await f.controller.capture(f.params)()).toBe("failed");
-      expect(f.clipboard.writeBuffer).not.toHaveBeenCalled();
+      expect(f.clipboard.write).not.toHaveBeenCalled();
     } finally {
       now.mockRestore();
     }
     const copy = f.controller.capture(f.params);
     expect(await copy()).toBe("copied");
     expect(await copy()).toBe("cancelled");
-    expect(f.clipboard.writeBuffer).toHaveBeenCalledExactlyOnceWith("com.compuserve.gif", GIF);
+    await f.expectGif();
   });
 });

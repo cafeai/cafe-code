@@ -58,10 +58,15 @@ export const setSavedEnvironmentSecret = makeIpcMethod({
     secret,
   }) {
     const savedEnvironments = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
-    return yield* savedEnvironments.setSecret({
-      environmentId,
-      secret,
-    });
+    // Enrollment has staged metadata already. Only definite pre-write
+    // keyring refusals can report false and let the renderer roll it back.
+    // Preserve IO errors where the outcome of the write may be unknown.
+    return yield* savedEnvironments.setSecret({ environmentId, secret }).pipe(
+      Effect.catchTags({
+        ElectronSafeStorageAvailabilityError: () => Effect.succeed(false),
+        ElectronSafeStorageEncryptError: () => Effect.succeed(false),
+      }),
+    );
   }),
 });
 

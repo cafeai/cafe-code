@@ -11,16 +11,15 @@ export type NativeVisualizationFixtureKind =
 export type NativeVisualizationFixtureGraphics = "native-default" | "sandboxed-swiftshader";
 
 /** The explicit full GLES driver exercises actual GL on GPU-less Linux bots.
- * Electron 43.8.4 retains Chromium 150.0.7871.250's base with backported
- * security fixes. Its docs/gpu/swiftshader.md
+ * Electron 45.8.3 pins Chromium 156.0.8078.159. Its docs/gpu/swiftshader.md
  * distinguishes this mode from the unsafe WebGL-only fallback, and
  * ui/gl/gl_features.cc:IsSwiftShaderAllowedByCommandLine plus
  * gpu/config/gpu_util.cc:ComputeGpuFeatureInfo admit the explicit driver without
  * an unsafe-fallback switch. This still executes CPU JIT graphics code: confine
  * it to trusted synthetic fixture bytes, retain the GPU/renderer sandbox, and
  * require actual native mode/sandbox observations before any source is run.
- * https://github.com/chromium/chromium/blob/150.0.7871.250/docs/gpu/swiftshader.md
- * https://github.com/electron/electron/blob/v43.8.4/DEPS
+ * https://github.com/chromium/chromium/blob/156.0.8078.159/docs/gpu/swiftshader.md
+ * https://github.com/electron/electron/blob/v45.8.3/DEPS
  * Unknown future kinds are deliberately not equivalent to synthetic source. */
 export function nativeVisualizationFixtureDriver(
   platform: string,
@@ -73,8 +72,8 @@ export function configureNativeVisualizationFixtureDriver(
  * renderer-controlled canvas claim. The pinned native GPUInfo serializer emits
  * auxAttributes and the exact GLImplementationParts::ToString tuple below.
  * No machine names, arbitrary driver strings or native object escape this read.
- * https://github.com/chromium/chromium/blob/150.0.7871.250/gpu/config/gpu_info.cc
- * https://github.com/chromium/chromium/blob/150.0.7871.250/ui/gl/gl_implementation.cc */
+ * https://github.com/chromium/chromium/blob/156.0.8078.159/gpu/config/gpu_info.cc#L326
+ * https://github.com/chromium/chromium/blob/156.0.8078.159/ui/gl/gl_implementation.cc#L67 */
 export function isSandboxedNativeFixtureDriver(value: unknown): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const auxiliary = Reflect.get(value, "auxAttributes");
@@ -86,12 +85,16 @@ export function isSandboxedNativeFixtureDriver(value: unknown): boolean {
   );
 }
 
-/** Only the two exact Chromium D-Bus observations already preserved in hosted
- * Linux evidence are benign here. An arbitrary stderr prefix, future source
- * line, SSL/GPU error or unwitnessed crash remains a failure. An exact pinned
+/** Admit only the two known Linux D-Bus messages at the pinned patched sites.
+ * Electron adds one line before Chromium's bus.cc:405 and seventeen before
+ * object_proxy.cc:572. Recheck both patch offsets on each Electron upgrade.
+ * https://github.com/electron/electron/blob/v45.8.3/patches/chromium/dbus_let_embedders_exit_cleanly_when_the_bus_connection_is_lost.patch
+ * https://github.com/electron/electron/blob/v45.8.3/patches/chromium/fix_handle_a_null_pending_call_in_dbus_objectproxy.patch
+ * An arbitrary stderr prefix, future source line, SSL/GPU error or unwitnessed
+ * crash remains a failure. An exact pinned
  * Linux crash message additionally requires the fixture's positively observed
  * owned request/retirement PID witness, once per PID, never source consistency.
- * https://github.com/chromium/chromium/blob/150.0.7871.250/content/child/child_thread_impl.cc#L375
+ * https://github.com/chromium/chromium/blob/156.0.8078.159/content/child/child_thread_impl.cc#L379
  * Fixture classification text itself never authorizes success. This
  * is not a logging suppressor: callers preserve every admitted raw byte and all
  * rejected raw streams before interpreting the report. Other platforms retain
@@ -122,12 +125,12 @@ export function hasOnlyKnownNativeFixtureDiagnostics(
   const lines = stderr.split(/\r?\n/);
   if (lines.length > 128) return false;
   const prefix =
-    /^\[[1-9][0-9]{0,9}:[0-9]{4}\/[0-9]{6}\.[0-9]{6}:ERROR:dbus\/(bus\.cc:406|object_proxy\.cc:572)\] (.*)$/;
+    /^\[[1-9][0-9]{0,9}:[0-9]{4}\/[0-9]{6}\.[0-9]{6}:ERROR:dbus\/(bus\.cc:406|object_proxy\.cc:589)\] (.*)$/;
   const crashes = new Set<number>();
   const valid = lines.every((line) => {
     if (line.trim() === "") return true;
     const crash =
-      /^\[([1-9][0-9]{0,9}):[0-9]{4}\/[0-9]{6}\.[0-9]{6}:FATAL:content\/child\/child_thread_impl\.cc:377\] Crashing because hung$/.exec(
+      /^\[([1-9][0-9]{0,9}):[0-9]{4}\/[0-9]{6}\.[0-9]{6}:FATAL:content\/child\/child_thread_impl\.cc:379\] Crashing because hung$/.exec(
         line,
       );
     if (crash) {
@@ -140,7 +143,7 @@ export function hasOnlyKnownNativeFixtureDiagnostics(
     return match?.[1] === "bus.cc:406"
       ? match[2] ===
           'Failed to connect to the bus: Could not parse server address: Unknown address type (examples of valid types are "tcp" and on UNIX "unix")'
-      : match?.[1] === "object_proxy.cc:572" &&
+      : match?.[1] === "object_proxy.cc:589" &&
           match[2] ===
             "Failed to call method: org.freedesktop.DBus.NameHasOwner: object_path= /org/freedesktop/DBus: unknown error type: ";
   });

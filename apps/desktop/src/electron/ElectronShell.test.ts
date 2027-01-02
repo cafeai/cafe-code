@@ -44,7 +44,7 @@ const resetExternalLaunchMocks = () => {
   openExternalMock.mockReset();
   openPathMock.mockReset();
   showItemInFolderMock.mockReset();
-  writeTextMock.mockReset();
+  writeTextMock.mockReset().mockResolvedValue(undefined);
 
   isCommandAvailableMock.mockReturnValue(false);
 };
@@ -112,6 +112,17 @@ describe("ElectronShell", () => {
       yield* electronShell.copyText("clipboard text");
 
       assert.deepEqual(writeTextMock.mock.calls, [["clipboard text"]]);
+    }).pipe(Effect.provide(makeShellLayer(undefined, "darwin"))),
+  );
+
+  it.effect("reports a rejected asynchronous copy without leaking the submitted text", () =>
+    Effect.gen(function* () {
+      writeTextMock.mockRejectedValueOnce(new Error("private clipboard text"));
+      const electronShell = yield* ElectronShell.ElectronShell;
+      const error = yield* Effect.flip(electronShell.copyText("private clipboard text"));
+      assert.instanceOf(error, ElectronShell.ClipboardWriteError);
+      assert.equal(error.message, "The text could not be copied.");
+      assert.equal(writeTextMock.mock.calls.length, 1);
     }).pipe(Effect.provide(makeShellLayer(undefined, "darwin"))),
   );
 

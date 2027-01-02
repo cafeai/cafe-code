@@ -16,12 +16,12 @@
   "dependencies": {
     "@cafecode/relay": "workspace:*",
     "effect": "catalog:",
-    "ws": "8.23.2"
+    "ws": "8.23.4"
   },
   "devDependencies": {
     "@effect/language-service": "catalog:",
     "@types/node": "catalog:",
-    "@types/ws": "^8.18.1",
+    "@types/ws": "^8.18.2",
     "@typescript/native-preview": "catalog:",
     "tsdown": "catalog:",
     "typescript": "catalog:",

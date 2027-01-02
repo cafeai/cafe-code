@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as DesktopConfig from "../app/DesktopConfig.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as ElectronSafeStorage from "../electron/ElectronSafeStorage.ts";
+import { setSavedEnvironmentSecret } from "../ipc/methods/savedEnvironments.ts";
 import * as DesktopSavedEnvironments from "./DesktopSavedEnvironments.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -293,6 +294,30 @@ describe("DesktopSavedEnvironments", () => {
       }),
       { availableSecretStorage: false },
     ),
+  );
+
+  it.effect("reports definite enrollment refusals to permit metadata rollback", () =>
+    Effect.gen(function* () {
+      const failure = new Error("private keyring detail");
+      for (const options of [{ availabilityError: failure }, { encryptError: failure }]) {
+        yield* withSavedEnvironments(
+          Effect.gen(function* () {
+            const saved = yield* DesktopSavedEnvironments.DesktopSavedEnvironments;
+            yield* saved.setRegistry([savedRegistryRecord]);
+            const result = yield* setSavedEnvironmentSecret.handler(
+              { environmentId: savedRegistryRecord.environmentId, secret: "test-token" },
+              {},
+            );
+            assert.strictEqual(result, false);
+            assert.deepEqual(
+              yield* saved.getSecret(savedRegistryRecord.environmentId),
+              Option.none(),
+            );
+          }),
+          options,
+        );
+      }
+    }),
   );
 
   it.effect("surfaces typed safe storage availability failures", () => {

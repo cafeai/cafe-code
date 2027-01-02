@@ -42,6 +42,7 @@ const nativeHarness = vi.hoisted(() => ({
   discard: vi.fn(async () => undefined),
   insert: vi.fn(async (_text: string): Promise<MacDictationTargetResult> => ({ ok: true })),
   dispose: vi.fn(),
+  writeText: vi.fn(async (_text: string) => undefined),
   showSaveDialog: vi.fn(),
   showErrorBox: vi.fn(),
 }));
@@ -110,7 +111,7 @@ vi.mock("electron", () => {
       }),
     },
     BrowserWindow: FakeBrowserWindow,
-    clipboard: { writeText: vi.fn() },
+    clipboard: { writeText: nativeHarness.writeText },
     dialog: {
       showSaveDialog: nativeHarness.showSaveDialog,
       showMessageBox: vi.fn(),
@@ -785,7 +786,7 @@ describe("GlobalDictationCoordinator IPC admission", () => {
     ]);
   });
 
-  it("keeps the native insert target after a cancelled or failed Save picker", async () => {
+  it("retains the insert target through failed Save and Copy until Copy succeeds", async () => {
     electronHarness.handlers.clear();
     electronHarness.windows.length = 0;
     electronHarness.registerShortcut.mockClear();
@@ -850,6 +851,16 @@ describe("GlobalDictationCoordinator IPC admission", () => {
               { ok: false, reason: "save_failed" },
             );
             assert.equal(nativeHarness.discard.mock.calls.length, 0);
+
+            const copy = { action: "copy", sessionId, text: "private draft" };
+            nativeHarness.writeText.mockRejectedValueOnce(new Error("private draft"));
+            assert.deepEqual(await action(eventFor(panelSender), copy), {
+              ok: false,
+              reason: "clipboard_unavailable",
+            });
+            assert.equal(nativeHarness.discard.mock.calls.length, 0);
+            assert.deepEqual(await action(eventFor(panelSender), copy), { ok: true });
+            assert.equal(nativeHarness.discard.mock.calls.length, 1);
           });
         }).pipe(Effect.provide(coordinatorTestLayer(main))),
       ),

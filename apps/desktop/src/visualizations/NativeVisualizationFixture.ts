@@ -1259,16 +1259,17 @@ async function qualify(): Promise<void> {
         fullCapture.height !== child.height ||
         !hasClippedFixtureContent(fullCapture.png)
       ) {
-        // Electron 43.8.4 CapturePage requests the child DIP rectangle, scales
+        // Electron 45.8.3 CapturePage requests the child DIP rectangle, scales
         // its temporary bitmap by the native view's device scale factor, and
         // wraps that bitmap as a 1x NativeImage. The production surface independently
         // preflights that tuple and normalizes it to the same child DIP width/
         // height before PNG encoding. These assertions therefore keep their
-        // exact units. No latest-Electron DIP-image semantics are substituted.
+        // exact units.
         // The old Linux failure did not reveal which clause failed: preserve a
         // fixed finite tuple (and any real PNG) without guessing a cause or
         // relaxing dimensions, opaque invariant-black RGBA, or ownership.
-        // https://github.com/electron/electron/blob/v43.8.4/shell/browser/api/electron_api_web_contents.cc
+        // https://github.com/electron/electron/blob/v45.8.3/shell/browser/api/electron_api_web_contents.cc#L4679
+        // https://github.com/electron/electron/blob/v45.8.3/shell/browser/api/electron_api_web_contents.cc#L781
         const image = fullCapture
           ? Electron.nativeImage.createFromBuffer(Buffer.from(fullCapture.png))
           : null;

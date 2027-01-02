@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import type * as Electron from "electron";
 import { EventEmitter } from "node:events";
 // The approval test needs real hard links and symlinks on a test-owned volume.
 // @effect-diagnostics-next-line nodeBuiltinImport:off
@@ -9,6 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { expectImageWrite } from "../../imageExport/__fixtures__/clipboard.ts";
 import { fixturePng } from "../../imageExport/__fixtures__/png.ts";
 import {
   COPY_PNG_CHANNEL,
@@ -19,15 +21,16 @@ import * as DesktopIpc from "../DesktopIpc.ts";
 
 const native = vi.hoisted(() => ({
   createFromBuffer: vi.fn(),
-  writeImage: vi.fn(),
+  write: vi.fn<Electron.Clipboard["write"]>().mockResolvedValue(undefined),
   fromWebContents: vi.fn(),
   showSaveDialog: vi.fn(),
   showMessageBox: vi.fn(),
 }));
 
-vi.mock("electron", () => ({
+vi.mock("electron", async () => ({
+  ClipboardItem: (await import("../../imageExport/__fixtures__/clipboard.ts")).ClipboardItem,
   nativeImage: { createFromBuffer: native.createFromBuffer },
-  clipboard: { writeImage: native.writeImage },
+  clipboard: { write: native.write },
   BrowserWindow: { fromWebContents: native.fromWebContents },
   dialog: { showSaveDialog: native.showSaveDialog, showMessageBox: native.showMessageBox },
 }));
@@ -196,7 +199,7 @@ describe("native PNG IPC", () => {
       const png = fixturePng();
       await expect(invoke(COPY_PNG_CHANNEL, event, png)).resolves.toBeUndefined();
       expect(native.createFromBuffer).toHaveBeenCalledExactlyOnceWith(png);
-      expect(native.writeImage).toHaveBeenCalledExactlyOnceWith(image);
+      await expectImageWrite(native.write, "image/png", png);
       expect(native.showSaveDialog).not.toHaveBeenCalled();
     });
   });
@@ -209,10 +212,14 @@ describe("native PNG IPC", () => {
         );
       }
       expect(native.createFromBuffer).not.toHaveBeenCalled();
-      expect(native.writeImage).not.toHaveBeenCalled();
-      native.writeImage.mockImplementationOnce(() => {
+      expect(native.write).not.toHaveBeenCalled();
+      native.write.mockImplementationOnce(() => {
         throw new Error("private native clipboard detail");
       });
+      await expect(invoke(COPY_PNG_CHANNEL, event, fixturePng())).rejects.toThrow(
+        "The image could not be exported.",
+      );
+      native.write.mockRejectedValueOnce(new Error("private native clipboard detail"));
       await expect(invoke(COPY_PNG_CHANNEL, event, fixturePng())).rejects.toThrow(
         "The image could not be exported.",
       );
@@ -233,7 +240,7 @@ describe("native PNG IPC", () => {
         filters: [{ name: "PNG image", extensions: ["png"] }],
         properties: ["createDirectory", "showOverwriteConfirmation"],
       });
-      expect(native.writeImage).not.toHaveBeenCalled();
+      expect(native.write).not.toHaveBeenCalled();
     });
   });
 
@@ -336,7 +343,7 @@ describe("native PNG IPC", () => {
         ).rejects.toThrow(DesktopIpc.DesktopIpcSenderValidationError);
       }
       expect(native.createFromBuffer).not.toHaveBeenCalled();
-      expect(native.writeImage).not.toHaveBeenCalled();
+      expect(native.write).not.toHaveBeenCalled();
       expect(native.fromWebContents).not.toHaveBeenCalled();
       expect(native.showSaveDialog).not.toHaveBeenCalled();
     });

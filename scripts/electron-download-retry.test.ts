@@ -29,7 +29,7 @@ const getRequire = createRequire(getEntry);
 const sumchecker = getRequire("sumchecker") as {
   readonly ChecksumMismatchError: new (...args: never[]) => Error;
 };
-const artifactName = "electron-v43.8.4-win32-x64.zip";
+const artifactName = "electron-v45.8.3-win32-x64.zip";
 const payload = Buffer.from("inert checksum-bound Electron download fixture\n");
 const payloadSha = createHash("sha256").update(payload).digest("hex");
 
@@ -231,7 +231,7 @@ async function downloadFixture(
     download: (method?: string) =>
       own(reads, () =>
         get.downloadArtifact({
-          version: "43.8.4",
+          version: "45.8.3",
           artifactName: "electron",
           platform: "win32",
           arch: "x64",

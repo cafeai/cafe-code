@@ -381,9 +381,9 @@ private pilot, not a tested public service capacity promise. Keep only current
 and previous artifact versions, and keep logs fixed-category and bounded. Never
 log paths, invitations, HTTP contents, auth tokens, keys or raw peer exceptions.
 
-Use the verified official Node 24.22.1 Linux x64 runtime. Its distribution archive
-SHA-256 is `6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6`;
-verify again against the [official distribution manifest](https://nodejs.org/dist/v24.22.1/SHASUMS256.txt)
+Use the verified official Node 24.24.0 Linux x64 runtime. Its distribution archive
+SHA-256 is `e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17`;
+verify again against the [official distribution manifest](https://nodejs.org/dist/v24.24.0/SHASUMS256.txt)
 before extracting. The relay bundle includes its locked JS dependencies; no
 package installation runs on a VPS.
 

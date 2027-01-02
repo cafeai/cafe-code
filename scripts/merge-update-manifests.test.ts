@@ -99,7 +99,21 @@ releaseDate: '2026-03-07T10:36:07.540Z'
       const x64 = parsePlatformUpdateManifest(testCase.platform, testCase.x64, testCase.x64Source);
       const merged = mergePlatformUpdateManifests(testCase.platform, arm64, x64);
 
+      if (testCase.platform === "mac") {
+        assert.throws(
+          () =>
+            mergePlatformUpdateManifests("mac", arm64, {
+              ...x64,
+              extras: { minimumSystemVersion: "13.0" },
+            }),
+          /minimum Darwin version/,
+        );
+      }
       assert.equal(merged.version, "0.0.4");
+      assert.equal(
+        merged.extras.minimumSystemVersion,
+        testCase.platform === "mac" ? "22.0.0" : undefined,
+      );
       assert.equal(merged.releaseDate, "2026-03-07T10:36:07.540Z");
       assert.deepStrictEqual(
         merged.files.map((file) => file.url),
