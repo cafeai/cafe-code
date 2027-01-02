@@ -1200,23 +1200,30 @@ describe("ChatView full app (desk)", () => {
         ),
       });
       await owner.own("layout", () => splitChats(owner.assertActive));
-      const group = () => document.querySelector<HTMLElement>('[aria-label="Main chat group"]')!;
-      const trigger = group().querySelector<HTMLButtonElement>(
-        'button[aria-label^="Task progress:"]',
-      );
-      expect(trigger).not.toBeNull();
-      owner.assertActive();
-      trigger!.click();
-      await owner.own("rail", () => page.getByRole("button", { name: "Show on the side" }).click());
+      // Splitting leaves the second pane active. Use the main pane's real
+      // pointer/focus path before entering its portaled Tasks popup. A DOM
+      // click would skip activation until the gesture on the dock button.
+      const group = page.getByRole("region", { name: "Main chat group", exact: true });
+      const trigger = group.getByRole("button", { name: /^Task progress:/ });
+      await owner.own("controls", () => trigger.click());
+      expect(useDeskStore.getState().desk.activeGroupId).toBe("g1");
+      const tasks = page.getByRole("dialog", { name: "Tasks", exact: true });
       await owner.own("rail", () =>
-        vi.waitFor(() =>
-          expect(group().querySelector('[data-session-rail="true"]')).not.toBeNull(),
-        ),
+        tasks.getByRole("button", { name: "Show on the side", exact: true }).click(),
+      );
+      await owner.own("rail", () =>
+        vi.waitFor(() => {
+          // Distinguish a missing group action from a rendering failure
+          // within the same observation and unchanged deadline.
+          expect(useDeskStore.getState().desk.groups.g1?.sessionRailDocked).toBe(true);
+          expect(group.element().querySelector('[data-session-rail="true"]')).not.toBeNull();
+        }),
       );
       expect(useUiStateStore.getState().sessionRailDocked).toBe(false);
-      expect(useDeskStore.getState().desk.groups.g1?.sessionRailDocked).toBe(true);
       expect(document.querySelectorAll('button[aria-label^="Context window"]')).toHaveLength(1);
-      await owner.own("rail", () => page.getByRole("button", { name: "Show in composer" }).click());
+      await owner.own("rail", () =>
+        group.getByRole("button", { name: "Show in composer", exact: true }).click(),
+      );
       await owner.own("rail", () =>
         vi.waitFor(() =>
           expect(document.querySelectorAll('button[aria-label^="Context window"]')).toHaveLength(2),
