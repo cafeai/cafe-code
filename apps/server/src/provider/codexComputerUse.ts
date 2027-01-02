@@ -10,6 +10,7 @@ import {
   computerUsePaths,
   inspectCodexComputerUse,
 } from "./codexComputerUseInstallation.ts";
+import { readCodexEffectiveConfig } from "./codexEffectiveConfig.ts";
 
 type VerifiedRuntime = {
   readonly resources: string;
@@ -139,7 +140,7 @@ export const resolveComputerUse = (input: {
     // In particular, a WSL app-server cannot run a native Windows registration.
     if (input.platformOs !== input.prepared.platform) return;
     const { requirements } = yield* input.client.request("configRequirements/read", undefined);
-    const { config } = yield* input.client.request("config/read", { cwd: input.cwd });
+    const config = yield* readCodexEffectiveConfig(input.client, input.cwd);
     if (!allowsComputerUseRegistration(config, requirements, input.prepared.platform)) return;
     const catalog = yield* input.client.request("mcpServerStatus/list", {
       serverName: "cua_repl",

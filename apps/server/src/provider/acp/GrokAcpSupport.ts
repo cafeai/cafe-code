@@ -60,6 +60,8 @@ function trimmedString(value: unknown): string | undefined {
 
 function reasoningEffortLabel(value: string): string {
   switch (value) {
+    case "max":
+      return "Max";
     case "xhigh":
       return "Extra High";
     case "high":
@@ -116,9 +118,16 @@ export function readGrokAcpModelMetadata(
       },
     ];
   });
+  // Some builds return the active effort without an explicit list. Keep the
+  // older fallback for its known defaults, but never replace a native "max"
+  // with the distinct "xhigh" value used by earlier Grok families.
+  const fallbackEfforts =
+    model?.modelId === "grok-5-beta" || reasoningEffort === "max"
+      ? ["max", "high", "medium", "low"]
+      : GROK_FALLBACK_REASONING_EFFORTS;
   const reasoningEfforts =
     supportsReasoningEffort && decoded.length === 0
-      ? GROK_FALLBACK_REASONING_EFFORTS.map((value) => ({
+      ? fallbackEfforts.map((value) => ({
           value,
           label: reasoningEffortLabel(value),
           isDefault: value === reasoningEffort,
@@ -313,19 +322,36 @@ export function readGrokAuthenticateMetadata(
 }
 
 /**
- * Locate Grok's negotiated reasoning-effort session config option when the CLI
- * exposes live in-session effort switching through `session/set_config_option`.
+ * Effort and model mode can be separate selectors. Prefer Grok's exact id
+ * regardless of ordering, with only a unique, non-conflicting thought-level
+ * selector as fallback. A conflicting advertisement isn't the same as an
+ * older CLI with no live controls and must never trigger a restart or write.
  */
 export function findGrokReasoningEffortConfigOption(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
-): Extract<EffectAcpSchema.SessionConfigOption, { readonly type: "select" }> | undefined {
+):
+  | Extract<EffectAcpSchema.SessionConfigOption, { readonly type: "select" }>
+  | "ambiguous"
+  | undefined {
   if (!configOptions) return undefined;
-  const option = configOptions.find(
-    (candidate) =>
-      candidate.type === "select" &&
-      (candidate.category === "thought_level" || candidate.id.trim() === "reasoning_effort"),
-  );
-  return option?.type === "select" ? option : undefined;
+  const exact = configOptions.filter((candidate) => candidate.id.trim() === "reasoning_effort");
+  const candidates =
+    exact.length > 0
+      ? exact
+      : configOptions.filter((candidate) => candidate.category === "thought_level");
+  const option = candidates[0];
+  if (!option) return undefined;
+  if (
+    candidates.length !== 1 ||
+    option.type !== "select" ||
+    (option.category != null && option.category !== "thought_level") ||
+    boundedSafeDisplayText(option.id) !== option.id ||
+    /^(?:model|model_mode|mode|permission_mode|sandbox)$/i.test(option.id) ||
+    configOptions.some((other) => other !== option && other.id.trim() === option.id)
+  ) {
+    return "ambiguous";
+  }
+  return option;
 }
 
 /**
@@ -530,13 +556,11 @@ export function currentGrokModelIdFromSessionSetup(
   return sessionSetupResult.models?.currentModelId?.trim() || undefined;
 }
 
-export function applyGrokAcpModelSelection<E>(input: {
-  readonly runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "setSessionModel">;
+export function grokAcpTargetModelId(input: {
   readonly currentModelId: string | undefined;
   readonly requestedModelId: string | undefined;
   readonly availableModelIds?: ReadonlyArray<string>;
-  readonly mapError: (cause: EffectAcpErrors.AcpError) => E;
-}): Effect.Effect<string | undefined, E> {
+}): string | undefined {
   // Legacy threads and default text-generation settings can carry the generic
   // `"grok-build"` placeholder. When the connected CLI advertises concrete
   // model slugs (e.g. `grok-4.7`) and does not include `"grok-build"`, keep
@@ -548,14 +572,23 @@ export function applyGrokAcpModelSelection<E>(input: {
     input.availableModelIds.length > 0 &&
     !input.availableModelIds.includes("grok-build")
   ) {
-    return Effect.succeed(input.currentModelId);
+    return input.currentModelId;
   }
-  const shouldSwitchModel =
-    input.requestedModelId !== undefined && input.requestedModelId !== input.currentModelId;
-  if (!shouldSwitchModel) {
+  return input.requestedModelId ?? input.currentModelId;
+}
+
+export function applyGrokAcpModelSelection<E>(input: {
+  readonly runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "setSessionModel">;
+  readonly currentModelId: string | undefined;
+  readonly requestedModelId: string | undefined;
+  readonly availableModelIds?: ReadonlyArray<string>;
+  readonly mapError: (cause: EffectAcpErrors.AcpError) => E;
+}): Effect.Effect<string | undefined, E> {
+  const target = grokAcpTargetModelId(input);
+  if (target === undefined || target === input.currentModelId) {
     return Effect.succeed(input.currentModelId);
   }
   return input.runtime
-    .setSessionModel(input.requestedModelId)
-    .pipe(Effect.mapError(input.mapError), Effect.as(input.requestedModelId));
+    .setSessionModel(target)
+    .pipe(Effect.mapError(input.mapError), Effect.as(target));
 }

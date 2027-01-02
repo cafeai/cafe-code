@@ -277,7 +277,15 @@ const invokeSubagent = (toolCallId, rawInput, owner = sessionId) => {
     owner,
   );
 };
-const requestPermission = (id) =>
+const requestPermission = (
+  id,
+  rawInput = {
+    CommandLine: "ls",
+    WaitMsBeforeAsync: 5000,
+    toolSummary: "List the fixture directory",
+  },
+  title = "ls",
+) =>
   write({
     id,
     method: "session/request_permission",
@@ -285,13 +293,9 @@ const requestPermission = (id) =>
       sessionId,
       toolCall: {
         toolCallId: id,
-        title: "ls",
+        title,
         kind: "execute",
-        rawInput: {
-          CommandLine: "ls",
-          WaitMsBeforeAsync: 5000,
-          toolSummary: "List the fixture directory",
-        },
+        rawInput,
       },
       options: [
         { optionId: "fixture-once", kind: "allow_once", name: "Allow once" },
@@ -402,6 +406,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
     text(`Received ${clientResult.content?.q1_other} and Apple, Pear.`);
     result(questionPromptId, { stopReason: "end_turn", usage: initialUsage });
+    return;
+  }
+  // Advance only on an actual cancellation from the stdio client. These
+  // requests must never acquire the later valid command's one-time consent.
+  if (id === "fixture-title-only" && clientResult) {
+    if (clientResult.outcome?.outcome !== "cancelled") process.exit(1);
+    requestPermission("fixture-conflict", { command: "ls", CommandLine: "pwd" });
+    return;
+  }
+  if (id === "fixture-conflict" && clientResult) {
+    if (clientResult.outcome?.outcome !== "cancelled") process.exit(1);
+    requestPermission("fixture-approval", {
+      CommandLine: "\ufeffls\u202e\n",
+      WaitMsBeforeAsync: 5000,
+      toolSummary: "Private fixture metadata",
+    });
     return;
   }
   if (id === "fixture-approval" && clientResult) {
@@ -800,6 +820,11 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           status: "in_progress",
         });
         requestRequiredQuestion(qid);
+        return;
+      }
+      if (input === "Check execution approvals") {
+        permissionPromptId = id;
+        requestPermission("fixture-title-only", {}, "Run `ls`");
         return;
       }
       if (input !== "Hello Gemini") process.exit(1);

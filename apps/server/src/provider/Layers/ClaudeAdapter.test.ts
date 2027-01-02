@@ -335,7 +335,9 @@ function makeSuccessfulClaudeResult(sessionId: string): SDKResultSuccess {
       cache_read_input_tokens: 0,
       inference_geo: "global",
       input_tokens: 0,
+      fallback_credit: null,
       iterations: [],
+      output_tokens_details: { thinking_tokens: 0 },
       output_tokens: 0,
       server_tool_use: { web_fetch_requests: 0, web_search_requests: 0 },
       service_tier: "standard",
@@ -406,7 +408,32 @@ function makeClaudeResponseLimitAssistant(input: {
   };
 }
 
-function makeClaudeRefusalDelta(sessionId: string, category: string): SDKMessage {
+type ClaudeRefusalDetails = Extract<
+  SDKAssistantMessage["message"]["stop_details"],
+  { type: "refusal" }
+>;
+
+// A fallback credit is private provider state. Give it a distinct synthetic
+// marker to detect accidental propagation through chat events or history.
+const fixtureCreditToken = "test-only-private-fallback-credit";
+function makeClaudeRefusalDetails(
+  category: ClaudeRefusalDetails["category"],
+): ClaudeRefusalDetails {
+  return {
+    type: "refusal",
+    category,
+    explanation: null,
+    fallback_credit_token: fixtureCreditToken,
+    fallback_has_prefill_claim: null,
+    recommended_model: null,
+    resumption: null,
+  };
+}
+
+function makeClaudeRefusalDelta(
+  sessionId: string,
+  category: ClaudeRefusalDetails["category"],
+): SDKMessage {
   return {
     type: "stream_event",
     session_id: sessionId,
@@ -417,13 +444,13 @@ function makeClaudeRefusalDelta(sessionId: string, category: string): SDKMessage
       context_management: null,
       delta: {
         stop_reason: "refusal",
-        stop_details: { type: "refusal", category, explanation: null },
+        stop_details: makeClaudeRefusalDetails(category),
         container: null,
         stop_sequence: null,
       },
       usage: makeSuccessfulClaudeResult(sessionId).usage,
     },
-  } as SDKMessage;
+  };
 }
 
 function makeHarness(config?: {
@@ -15670,6 +15697,7 @@ describe("ClaudeAdapterLive", () => {
         iterations: [
           {
             type: "message" as const,
+            model: "claude-sonnet-5",
             input_tokens: 65,
             cache_read_input_tokens: 50,
             cache_creation_input_tokens: 10,
@@ -15678,6 +15706,7 @@ describe("ClaudeAdapterLive", () => {
           },
           {
             type: "message" as const,
+            model: "claude-sonnet-5",
             input_tokens: 35,
             cache_read_input_tokens: 30,
             cache_creation_input_tokens: 5,
@@ -23033,14 +23062,11 @@ describe("ClaudeAdapterLive", () => {
           api_refusal_category: "cyber",
         });
         if (source !== "assistant") harness.query.emit(notice);
-        // The pinned Messages SDK still narrows category to bio | cyber.
-        // The Agent SDK/CLI already forwards frontier_llm on the wire.
         const details = {
-          type: "refusal",
-          category: "frontier_llm",
+          ...makeClaudeRefusalDetails("frontier_llm"),
           explanation: "private explanation",
         };
-        const synthetic = {
+        const synthetic: SDKAssistantMessage = {
           ...assistant,
           message: {
             ...assistant.message,
@@ -23048,7 +23074,7 @@ describe("ClaudeAdapterLive", () => {
             stop_reason: "refusal",
             stop_details: source === "assistant" ? details : null,
           },
-        } as SDKAssistantMessage;
+        };
         harness.query.emit(synthetic);
         harness.query.emit(synthetic);
         if (source === "stream")
@@ -23066,6 +23092,12 @@ describe("ClaudeAdapterLive", () => {
         assert.equal(terminal?.payload.state, "failed");
         assert.equal(terminal?.payload.stopReason, "refusal");
         const key = source === "none" ? undefined : "frontier_llm";
+        assert.isFalse(encodeProviderJsonString(events).includes(fixtureCreditToken));
+        assert.isFalse(
+          encodeProviderJsonString(yield* adapter.readThread(THREAD_ID)).includes(
+            fixtureCreditToken,
+          ),
+        );
         assert.equal(terminal?.payload.errorMessage, key ? `[${key}]` : "Claude turn failed.");
         assert.equal(events.filter((event) => event.diagnostic !== undefined).length, 1);
         assert.equal(terminal?.diagnostic?.snapshot.message, privateText);
@@ -23117,7 +23149,7 @@ describe("ClaudeAdapterLive", () => {
           message: {
             ...error.message,
             stop_reason: "refusal",
-            stop_details: { type: "refusal", category: "bio", explanation: null },
+            stop_details: makeClaudeRefusalDetails("bio"),
           },
         };
         harness.query.emit({ ...refused, session_id: "foreign-session" });

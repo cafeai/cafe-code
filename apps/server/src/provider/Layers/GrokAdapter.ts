@@ -93,6 +93,7 @@ import {
   applyGrokAcpModelSelection,
   currentGrokModelIdFromSessionSetup,
   findGrokReasoningEffortConfigOption,
+  grokAcpTargetModelId,
   grokPermissionModeForRuntimeMode,
   grokSandboxProfileForRuntimeMode,
   GrokSandboxStartupError,
@@ -258,6 +259,32 @@ interface GrokSessionContext {
    * New messages wait for it; Stop and interrupt deliberately do not. */
   promptSettlement: Deferred.Deferred<void> | undefined;
   stopped: boolean;
+}
+
+// Preflight runs once before a possible legacy CLI restart, then again under
+// the actual turn lock. Resolve the generic grok-build alias the same way as
+// session/set_model so that validation always checks the intended model.
+function grokTurnSelection(ctx: GrokSessionContext, selection: ModelSelection | undefined) {
+  const modelId = grokAcpTargetModelId({
+    currentModelId: ctx.currentModelId,
+    requestedModelId: selection?.model ? resolveGrokAcpBaseModelId(selection.model) : undefined,
+    availableModelIds: ctx.availableModels.map((model) => model.modelId),
+  });
+  const effort = getModelSelectionStringOptionValue(selection, "reasoningEffort")?.trim();
+  if (effort !== undefined) {
+    const target = ctx.availableModels.find((model) => model.modelId === modelId);
+    const choices = readGrokAcpModelMetadata(target).reasoningEfforts;
+    if (choices.length > 0 && !choices.some((choice) => choice.value === effort)) {
+      return Effect.fail(
+        new ProviderAdapterValidationError({
+          provider: PROVIDER,
+          operation: "sendTurn",
+          issue: "The selected Grok model does not advertise this reasoning level.",
+        }),
+      );
+    }
+  }
+  return Effect.succeed({ modelId, effort });
 }
 
 function normalizedGoalTimestamp(value: unknown, fallback: string): string {
@@ -1604,8 +1631,18 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               grokModelSelection,
               "reasoningEffort",
             )?.trim();
+            // A cursor records the previous model's selection. Do not turn
+            // it into a launch override for a newly requested model.
+            const requestedStartModelId = grokModelSelection?.model
+              ? resolveGrokAcpBaseModelId(grokModelSelection.model)
+              : undefined;
             const requestedReasoningEffort =
-              selectedReasoningEffort || resumeCursor?.reasoningEffort;
+              selectedReasoningEffort ||
+              (requestedStartModelId &&
+              resumeCursor?.model &&
+              requestedStartModelId !== resumeCursor.model
+                ? undefined
+                : resumeCursor?.reasoningEffort);
             const existing = sessions.get(input.threadId);
             if (existing && !existing.stopped) {
               if (
@@ -2032,9 +2069,6 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
             );
 
             const availableModels = started.sessionSetupResult.models?.availableModels ?? [];
-            const requestedStartModelId = grokModelSelection?.model
-              ? resolveGrokAcpBaseModelId(grokModelSelection.model)
-              : undefined;
             const boundModelId = yield* applyGrokAcpModelSelection({
               runtime: acp,
               currentModelId: currentGrokModelIdFromSessionSetup(started.sessionSetupResult),
@@ -2483,13 +2517,10 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
               input.modelSelection?.instanceId === boundInstanceId
                 ? input.modelSelection
                 : undefined;
-            const requestedTurnReasoningEffort = getModelSelectionStringOptionValue(
-              turnModelSelection,
-              "reasoningEffort",
-            )?.trim();
+            const { modelId, effort } = yield* grokTurnSelection(ctx, turnModelSelection);
             if (
-              requestedTurnReasoningEffort === undefined ||
-              requestedTurnReasoningEffort === ctx.reasoningEffort
+              effort === undefined ||
+              (modelId === ctx.currentModelId && effort === ctx.reasoningEffort)
             ) {
               return undefined;
             }
@@ -2560,13 +2591,8 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                 input.modelSelection?.instanceId === boundInstanceId
                   ? input.modelSelection
                   : undefined;
-              const requestedTurnModelId = turnModelSelection?.model
-                ? resolveGrokAcpBaseModelId(turnModelSelection.model)
-                : undefined;
-              const requestedTurnReasoningEffort = getModelSelectionStringOptionValue(
-                turnModelSelection,
-                "reasoningEffort",
-              )?.trim();
+              const { modelId: requestedTurnModelId, effort: requestedTurnReasoningEffort } =
+                yield* grokTurnSelection(ctx, turnModelSelection);
               if (
                 input.interactionMode !== undefined &&
                 input.interactionMode !== (ctx.session.interactionMode ?? "default")
@@ -2590,39 +2616,28 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                     mapAcpToAdapterError(PROVIDER, input.threadId, "session/set_model", cause),
                 });
                 ctx.currentModelId = currentModelId;
+                // Never publish a previous model's effort or token ceiling in
+                // the new model's session and resume cursor.
+                ctx.reasoningEffort = undefined;
                 const nextModelInfo = ctx.availableModels.find(
                   (candidate) => candidate.modelId === currentModelId,
                 );
                 const nextModelMetadata = readGrokAcpModelMetadata(nextModelInfo);
-                if (nextModelMetadata.totalContextTokens) {
-                  ctx.maxTokens = nextModelMetadata.totalContextTokens;
-                }
+                ctx.maxTokens = nextModelMetadata.totalContextTokens;
               }
 
-              if (
-                requestedTurnReasoningEffort !== undefined &&
-                requestedTurnReasoningEffort !== ctx.reasoningEffort
-              ) {
-                const activeModelInfo = ctx.availableModels.find(
-                  (candidate) => candidate.modelId === currentModelId,
-                );
-                const activeModelMetadata = readGrokAcpModelMetadata(activeModelInfo);
-                if (
-                  activeModelMetadata.reasoningEfforts.length > 0 &&
-                  !activeModelMetadata.reasoningEfforts.some(
-                    (candidate) => candidate.value === requestedTurnReasoningEffort,
-                  )
-                ) {
-                  return yield* new ProviderAdapterValidationError({
-                    provider: PROVIDER,
-                    operation: "sendTurn",
-                    issue: `Grok model '${currentModelId ?? "default"}' does not advertise reasoning level '${requestedTurnReasoningEffort}'.`,
-                  });
-                }
+              if (requestedTurnReasoningEffort !== undefined) {
                 const reasoningOption = findGrokReasoningEffortConfigOption(
                   yield* ctx.acp.getConfigOptions,
                 );
-                if (!reasoningOption) {
+                if (reasoningOption === "ambiguous") {
+                  return yield* new ProviderAdapterValidationError({
+                    provider: PROVIDER,
+                    operation: "sendTurn",
+                    issue: "Grok returned conflicting reasoning controls.",
+                  });
+                }
+                if (!reasoningOption && requestedTurnReasoningEffort !== ctx.reasoningEffort) {
                   return yield* new ProviderAdapterValidationError({
                     provider: PROVIDER,
                     operation: "sendTurn",
@@ -2630,30 +2645,51 @@ export function makeGrokAdapter(grokSettings: GrokSettings, options?: GrokAdapte
                       "The Grok session must be restarted and resumed before sending with a different reasoning level.",
                   });
                 }
-                const allowedValues = collectSessionConfigOptionValues(reasoningOption);
-                if (
-                  allowedValues.length > 0 &&
-                  !allowedValues.includes(requestedTurnReasoningEffort)
-                ) {
-                  return yield* new ProviderAdapterValidationError({
-                    provider: PROVIDER,
-                    operation: "sendTurn",
-                    issue: `Grok model '${currentModelId ?? "default"}' does not advertise reasoning level '${requestedTurnReasoningEffort}'.`,
-                  });
-                }
-                yield* ctx.acp
-                  .setConfigOption(reasoningOption.id, requestedTurnReasoningEffort)
-                  .pipe(
-                    Effect.mapError((cause) =>
-                      mapAcpToAdapterError(
-                        PROVIDER,
-                        input.threadId,
-                        "session/set_config_option",
-                        cause,
+                if (reasoningOption) {
+                  // Check the actual selector, not just process startup intent.
+                  // The ACP runtime skips the RPC for a matching live value.
+                  if (
+                    !collectSessionConfigOptionValues(reasoningOption).includes(
+                      requestedTurnReasoningEffort,
+                    )
+                  ) {
+                    return yield* new ProviderAdapterValidationError({
+                      provider: PROVIDER,
+                      operation: "sendTurn",
+                      issue: "The live Grok session does not advertise this reasoning level.",
+                    });
+                  }
+                  ctx.reasoningEffort = undefined;
+                  const response = yield* ctx.acp
+                    .setConfigOption(reasoningOption.id, requestedTurnReasoningEffort)
+                    .pipe(
+                      Effect.mapError((cause) =>
+                        mapAcpToAdapterError(
+                          PROVIDER,
+                          input.threadId,
+                          "session/set_config_option",
+                          cause,
+                        ),
                       ),
-                    ),
-                  );
-                ctx.reasoningEffort = requestedTurnReasoningEffort;
+                    );
+                  const confirmed = findGrokReasoningEffortConfigOption(response.configOptions);
+                  if (
+                    !confirmed ||
+                    confirmed === "ambiguous" ||
+                    confirmed.id !== reasoningOption.id ||
+                    confirmed.currentValue !== requestedTurnReasoningEffort ||
+                    !collectSessionConfigOptionValues(confirmed).includes(
+                      requestedTurnReasoningEffort,
+                    )
+                  ) {
+                    return yield* new ProviderAdapterValidationError({
+                      provider: PROVIDER,
+                      operation: "sendTurn",
+                      issue: "Grok did not confirm the requested reasoning level.",
+                    });
+                  }
+                  ctx.reasoningEffort = requestedTurnReasoningEffort;
+                }
               }
 
               const promptParts = yield* buildPromptParts(input, "session/prompt");

@@ -104,11 +104,15 @@ export function findClaudeNativeModel(
   models: ReadonlyArray<ClaudeNativeModel> | undefined,
   slug: string,
 ): ClaudeNativeModel | undefined {
+  // Native discovery can include both a base model and a [1m] selection.
+  // An exact selector's effort and Fast limits must win regardless of row
+  // order. Keep the context and alias fallbacks for older saved selections
+  // when the provider only advertises a related row.
+  const base = canonical(slug);
   return (
-    models?.find((model) => canonical(model.value) === canonical(slug)) ??
-    models?.find(
-      (model) => model.resolvedModel && canonical(model.resolvedModel) === canonical(slug),
-    )
+    models?.find((model) => model.value === slug) ??
+    models?.find((model) => canonical(model.value) === base) ??
+    models?.find((model) => model.resolvedModel && canonical(model.resolvedModel) === base)
   );
 }
 
@@ -187,25 +191,21 @@ export function reconcileClaudeModels(
   fallback: ModelCapabilities,
 ): ReadonlyArray<ServerProviderModel> {
   if (!native) return models;
-  // The eligibility lookup deliberately shares capabilities across context
-  // variants. Keep names separate even when a [1m] row appears first.
-  const nativeById = new Map(native.map((row) => [row.value, row]));
   const reconciled = models.map((model) => {
     // A catalog row may outlive its display name. Only an exact native ID
     // can rename it. A moving alias such as "default" can describe the
     // same capabilities, but must never relabel a pinned version or a
     // user-defined entry. No display string participates in model routing.
-    const exact = model.isCustom ? undefined : nativeById.get(model.slug);
+    const metadata = findClaudeNativeModel(native, model.slug);
     return {
       ...model,
       name:
-        exact && (!exact.resolvedModel || canonical(exact.resolvedModel) === canonical(model.slug))
-          ? exact.displayName
+        !model.isCustom &&
+        metadata?.value === model.slug &&
+        (!metadata.resolvedModel || canonical(metadata.resolvedModel) === canonical(model.slug))
+          ? metadata.displayName
           : model.name,
-      capabilities: reconcileClaudeModelCapabilities(
-        model.capabilities ?? fallback,
-        findClaudeNativeModel(native, model.slug),
-      ),
+      capabilities: reconcileClaudeModelCapabilities(model.capabilities ?? fallback, metadata),
     };
   });
   for (const model of native) {

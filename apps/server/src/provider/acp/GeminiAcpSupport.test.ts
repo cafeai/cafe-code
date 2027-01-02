@@ -4,6 +4,8 @@ import type { InitializeResponse, SessionConfigOption } from "effect-acp/schema"
 import {
   applyGeminiAcpSelection,
   buildGeminiAcpModels,
+  geminiApprovalDetail,
+  geminiExecuteApprovalDetail,
   matchesGeminiAcpSelection,
   readGeminiAcpTierLabel,
   supportsGeminiSystemPromptAppend,
@@ -65,6 +67,66 @@ function asInit(agentCapabilities: unknown): InitializeResponse {
     agentCapabilities,
   } as InitializeResponse;
 }
+
+describe("Antigravity ACP permission details", () => {
+  it("uses exactly one native command without losing whitespace or invisible characters", () => {
+    for (const field of ["CommandLine", "command", "commandLine", "command_line"]) {
+      expect(geminiExecuteApprovalDetail({ [field]: "ls", toolSummary: "Other" })).toBe("ls");
+      const command = " \ufeffls\u034f\u{e0100}\n ";
+      const displayed = geminiExecuteApprovalDetail({ [field]: command });
+      expect(displayed).toBe('" \\ufeffls\\u034f\\udb40\\udd00\\n "');
+      expect(JSON.parse(displayed ?? "null")).toBe(command);
+    }
+    expect(geminiExecuteApprovalDetail({ CommandLine: "  ls  " })).toBe('"  ls  "');
+  });
+
+  it("refuses ambiguous or incomplete commands and never reads accessors or proxies", () => {
+    let reads = 0;
+    const getter = () => {
+      reads += 1;
+      throw new Error("Unexpected native field read");
+    };
+    for (const input of [
+      {},
+      { CommandLine: "   " },
+      { command: "ls", CommandLine: "pwd" },
+      { command: ["echo", "a b"] },
+      { command: "echo", args: ["a b"] },
+      { executable: "echo", args: ["a b"] },
+      Object.create({ command: "ls" }),
+      Object.defineProperty({ command: "ls" }, "CommandLine", { get: getter }),
+      new Proxy({ command: "ls" }, { getOwnPropertyDescriptor: getter }),
+    ]) {
+      expect(geminiExecuteApprovalDetail(input)).toBeUndefined();
+    }
+    // Catching a thrown accessor after executing it would still be unsafe.
+    expect(reads).toBe(0);
+  });
+
+  it("withholds credential-bearing actions instead of asking for partial consent", () => {
+    expect(geminiExecuteApprovalDetail({ CommandLine: "echo [sec:fixture]" })).toBeUndefined();
+    expect(geminiExecuteApprovalDetail({ command: "echo Bearer fixture" })).toBeUndefined();
+    expect(geminiApprovalDetail("password=fixture")).toBeUndefined();
+  });
+
+  it("shows controls, bidi overrides and invisible separators without changing ordinary paths", () => {
+    const command = "type C:\\notes\\example.txt";
+    expect(geminiApprovalDetail(command)).toBe(command);
+    const hidden = command + "\u202e\n\u001b\u0085\u2028\u2029\u{e0001}";
+    const displayed = geminiApprovalDetail(hidden);
+    expect(displayed).toContain("\\u202e\\n\\u001b\\u0085\\u2028\\u2029\\udb40\\udc01");
+    expect(JSON.parse(displayed ?? "null")).toBe(hidden);
+    expect(geminiApprovalDetail(displayed)).not.toBe(displayed);
+  });
+
+  it("refuses missing or over-budget actions even when escaping causes the overflow", () => {
+    expect(geminiApprovalDetail(undefined)).toBeUndefined();
+    expect(geminiApprovalDetail("")).toBeUndefined();
+    expect(geminiApprovalDetail("x".repeat(4096))).toHaveLength(4096);
+    expect(geminiApprovalDetail("x".repeat(4097))).toBeUndefined();
+    expect(geminiApprovalDetail("x".repeat(4095) + "\u202e")).toBeUndefined();
+  });
+});
 
 describe("Antigravity ACP model catalogue and selection", () => {
   it("binds category-free thought selectors without guessing across ambiguous controls", () => {

@@ -106,6 +106,8 @@ import {
 import {
   applyGeminiAcpSelection,
   GeminiAcpSelectionError,
+  geminiApprovalDetail,
+  geminiExecuteApprovalDetail,
   matchesGeminiAcpSelection,
   readGeminiAcpSelection,
   supportsGeminiSystemPromptAppend,
@@ -1620,14 +1622,20 @@ export const makeGeminiAdapter = Effect.fn("makeGeminiAdapter")(function* (
               ctx.approvals.size >= 64
             )
               return cancelled;
-            const permission = parsePermissionRequest(request);
-            const detail =
-              permission.kind === "execute"
-                ? permission.toolCall?.command
-                : (permission.toolCall?.detail ?? permission.toolCall?.title);
+            // Execute consent must use the exact native command before activity
+            // formatting. The pending receipt only needs the action kind, never
+            // the raw arguments. The decision still targets this one-use option.
+            const permission = { kind: request.toolCall.kind ?? "unknown" };
+            let detail: string | undefined;
+            if (permission.kind === "execute") {
+              detail = geminiExecuteApprovalDetail(request.toolCall.rawInput);
+            } else {
+              const { toolCall } = parsePermissionRequest(request);
+              detail = geminiApprovalDetail(toolCall?.detail ?? toolCall?.title);
+            }
             // Approve only a bounded, displayable native action. A generic
             // prompt or truncated command cannot convey the scope of consent.
-            if (!detail || detail.length > 4096) return cancelled;
+            if (!detail) return cancelled;
             const pending = { turnId, decision, permission };
             ctx.approvals.set(requestId, pending);
             yield* emit(

@@ -11,6 +11,7 @@ import {
   applyGrokAcpModelSelection,
   buildGrokAcpSpawnInput,
   classifyGrokSandboxStartupStderr,
+  findGrokReasoningEffortConfigOption,
   GrokPermissionMode,
   GrokSandboxProfile,
   GrokSandboxStartupError,
@@ -161,7 +162,72 @@ describe("buildGrokAcpSpawnInput", () => {
   });
 });
 
+describe("Grok live effort selectors", () => {
+  const effort = {
+    id: "reasoning_effort",
+    category: "thought_level",
+    name: "Reasoning",
+    type: "select",
+    currentValue: "high",
+    options: [{ value: "high", name: "High" }],
+  } as const;
+
+  it("prefers the exact id and keeps a unique category-only selector on older clients", () => {
+    const mode = { ...effort, id: "model_mode" };
+    const legacy = { ...effort, id: "thought_level" };
+    expect(findGrokReasoningEffortConfigOption([mode, effort])).toBe(effort);
+    expect(findGrokReasoningEffortConfigOption([legacy])).toBe(legacy);
+    expect(findGrokReasoningEffortConfigOption([])).toBeUndefined();
+  });
+
+  it("never resolves conflicting controls by their order or by trimming native ids", () => {
+    expect(findGrokReasoningEffortConfigOption([effort, effort])).toBe("ambiguous");
+    expect(findGrokReasoningEffortConfigOption([{ ...effort, category: "mode" }])).toBe(
+      "ambiguous",
+    );
+    expect(findGrokReasoningEffortConfigOption([{ ...effort, id: "reasoning_effort " }])).toBe(
+      "ambiguous",
+    );
+    expect(findGrokReasoningEffortConfigOption([{ ...effort, id: "model_mode" }])).toBe(
+      "ambiguous",
+    );
+    expect(
+      findGrokReasoningEffortConfigOption([
+        { ...effort, id: "a" },
+        { ...effort, id: "b" },
+      ]),
+    ).toBe("ambiguous");
+  });
+});
+
 describe("readGrokAcpModelMetadata", () => {
+  it("uses max only for the matching family or native default and honors explicit choices", () => {
+    const model = {
+      modelId: "grok-5-beta",
+      name: "Grok 5",
+      _meta: { supportsReasoningEffort: true, reasoningEffort: "medium" },
+    };
+    expect(readGrokAcpModelMetadata(model).reasoningEfforts.map((choice) => choice.value)).toEqual([
+      "max",
+      "high",
+      "medium",
+      "low",
+    ]);
+    expect(
+      readGrokAcpModelMetadata({
+        ...model,
+        modelId: "custom",
+        _meta: { ...model._meta, reasoningEffort: "max" },
+      }).reasoningEfforts[0],
+    ).toEqual({ value: "max", label: "Max", isDefault: true });
+    expect(
+      readGrokAcpModelMetadata({
+        ...model,
+        _meta: { ...model._meta, reasoningEfforts: [{ value: "medium" }] },
+      }).reasoningEfforts,
+    ).toEqual([{ value: "medium", label: "Medium", isDefault: true }]);
+  });
+
   it("decodes context capacity and canonical reasoning choices", () => {
     expect(
       readGrokAcpModelMetadata({

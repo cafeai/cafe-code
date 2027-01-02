@@ -6,6 +6,7 @@ import { awaitProcessShutdownEvidence } from "../../processShutdownObservation.t
 import { redactVisualizationReceiptProofs } from "../../visualizations/nativePrivacy.ts";
 import { readMcpAppModelContext } from "../../mcpApps/owner.ts";
 import { readCodexAutoCompactTokenLimit } from "../codexContextWindowPolicy.ts";
+import { readCodexEffectiveConfig } from "../codexEffectiveConfig.ts";
 import { redactCodexDesktopToolPayload } from "../archivedToolPrivacy.ts";
 import {
   type ComputerUseRegistration,
@@ -9748,9 +9749,9 @@ export const makeCodexSessionRuntime = (
       }
       const admittedGlobalMcpServers =
         options.globalMcpServers && options.globalMcpServers.length > 0
-          ? yield* client.request("config/read", { cwd: options.cwd }).pipe(
+          ? yield* readCodexEffectiveConfig(client, options.cwd).pipe(
               Effect.timeout("3 seconds"),
-              Effect.map(({ config }) => {
+              Effect.map((config) => {
                 const nativeServers = readRecord(config.mcp_servers);
                 return options.globalMcpServers!.filter(
                   (entry) => !nativeServers || !Object.hasOwn(nativeServers, entry.name),

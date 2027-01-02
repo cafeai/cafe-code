@@ -7,6 +7,8 @@ import type {
   SelectProviderOptionDescriptor,
   ServerProviderModel,
 } from "@cafecode/contracts";
+import { containsCafeSecrets } from "@cafecode/shared/cafeSecrets";
+import { redactProviderDiagnosticText } from "@cafecode/shared/providerDiagnostic";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import type {
@@ -25,6 +27,63 @@ const MAX_CONFIG_OPTIONS = 128;
 const MAX_CHOICES = 256;
 const MAX_TIER_LABEL_LENGTH = 96;
 const CONTROL_CHARACTERS = /[\p{Cc}\p{Cf}]/u;
+const MAX_APPROVAL_DETAIL_LENGTH = 4096;
+const COMMAND_FIELDS = ["CommandLine", "command", "commandLine", "command_line"];
+const SPLIT_COMMAND_FIELDS = ["executable", "args", "argv", "arguments", "Arguments"];
+
+/**
+ * An execute approval needs the original command, not a work-log summary.
+ * The shared activity parser trims strings, joins argv and can fall back to
+ * a backtick span in the title. None of those transformations are reversible.
+ * Read only the known native fields, never metadata, a title or the raw object.
+ */
+export function geminiExecuteApprovalDetail(rawInput: unknown): string | undefined {
+  if (!isPlainRecord(rawInput)) return undefined;
+  if (SPLIT_COMMAND_FIELDS.some((key) => Object.hasOwn(rawInput, key))) return undefined;
+  let command: string | undefined;
+  for (const key of COMMAND_FIELDS) {
+    const field = Object.getOwnPropertyDescriptor(rawInput, key);
+    if (!field) continue;
+    // Reject competing aliases, accessors and argument arrays even if an
+    // earlier field looks usable. Only a single complete command is qualified.
+    if (command !== undefined || !("value" in field) || typeof field.value !== "string") {
+      return undefined;
+    }
+    command = field.value;
+  }
+  return geminiApprovalDetail(command);
+}
+
+/**
+ * Cafe presents ACP permissions itself, outside the CLI's approval dialog.
+ * Preserve ordinary command text (including Windows paths), but quote details
+ * containing invisible formatting or control characters as a JSON string. Also
+ * quote a leading double quote so literal escape sequences stay distinguishable
+ * from encoded actions. Never truncate what the user is being asked to approve.
+ */
+export function geminiApprovalDetail(detail: string | undefined): string | undefined {
+  if (!detail || detail.length > MAX_APPROVAL_DETAIL_LENGTH || !detail.trim()) return undefined;
+  // Withhold sensitive actions instead of approving an incomplete redacted
+  // command. Never resolve a Cafe Secrets reference to inspect its value.
+  if (containsCafeSecrets(detail) || redactProviderDiagnosticText(detail) !== detail)
+    return undefined;
+  if (
+    detail === detail.trim() &&
+    !/^"|[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFD]/u.test(detail)
+  )
+    return detail;
+  // JSON already escapes C0 controls and unpaired surrogates. Encode the
+  // remaining characters by UTF-16 unit so astral format marks round-trip too.
+  const quoted = JSON.stringify(detail).replace(
+    /[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFD]/gu,
+    (mark) =>
+      mark
+        .split("")
+        .map((unit) => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"))
+        .join(""),
+  );
+  return quoted.length <= MAX_APPROVAL_DETAIL_LENGTH ? quoted : undefined;
+}
 
 // Only locally sourced selection failures may be rendered in the user’s
 // chat. Native JSON-RPC errors use the shared content-free ACP mapping.
@@ -46,11 +105,15 @@ function displayText(value: string | null | undefined): string | undefined {
   return text && text.length <= 512 && !CONTROL_CHARACTERS.test(text) ? text : undefined;
 }
 
-function ownDataProperty(value: unknown, key: string): unknown {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || types.isProxy(value) || Array.isArray(value))
-    return undefined;
+    return false;
   const prototype = Object.getPrototypeOf(value);
-  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  return prototype === Object.prototype || prototype === null;
+}
+
+function ownDataProperty(value: unknown, key: string): unknown {
+  if (!isPlainRecord(value)) return undefined;
   const descriptor = Object.getOwnPropertyDescriptor(value, key);
   return descriptor && "value" in descriptor ? descriptor.value : undefined;
 }

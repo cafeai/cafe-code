@@ -218,6 +218,39 @@ it.live("publishes exact Gemini context on opening and idle model configuration"
   }).pipe(Effect.provide(configLayer)),
 );
 
+it.live("cancels ambiguous Gemini executions and displays the exact remaining command", () =>
+  Effect.gen(function* () {
+    const { adapter, threadId, start } = yield* makeFixtureAdapter();
+    const events = yield* Queue.unbounded<ProviderRuntimeEvent>();
+    yield* Stream.runForEach(adapter.streamEvents, (event) =>
+      Effect.gen(function* () {
+        if (event.type === "request.opened" || event.type === "turn.completed") {
+          yield* Queue.offer(events, event);
+        }
+      }),
+    ).pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* adapter.startSession(start);
+    const { turnId } = yield* adapter.sendTurn({ threadId, input: "Check execution approvals" });
+    // The fixture requires two actual cancellations before issuing this
+    // command. A title or a conflicting alias must not open an approval.
+    const opened = yield* Queue.take(events);
+    if (opened.type !== "request.opened" || !opened.requestId) {
+      throw new Error("Expected the qualified Gemini execution request.");
+    }
+    assert.equal(opened.turnId, turnId);
+    assert.equal(opened.payload.detail, '"\\ufeffls\\u202e\\n"');
+    assert.deepEqual(opened.payload.args, {});
+    assert.isTrue(opened.payload.suppressAlwaysAllowRule);
+    yield* adapter.respondToRequest(threadId, ApprovalRequestId.make(opened.requestId), "accept");
+    const completed = yield* Queue.take(events);
+    if (completed.type !== "turn.completed") throw new Error("Unexpected additional approval.");
+    assert.equal(completed.turnId, turnId);
+    assert.equal(completed.payload.state, "completed");
+    yield* adapter.stopSession(threadId);
+  }).pipe(Effect.provide(configLayer)),
+);
+
 it.live(
   "delivers a qualified Gemini prompt, permits only its one-time approval, and stops the resumed owner",
   () =>

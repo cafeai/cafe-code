@@ -369,6 +369,11 @@ export const make = (
     // This also coalesces consecutive steers without output into one break.
     let pendingFollowUpBoundary = false;
     const configOptionsRef = yield* Ref.make(sessionConfigOptionsFromSetup(undefined));
+    // session/set_model returns no config snapshot. The previous selectors
+    // can still identify the negotiated controls, but their cached values
+    // cannot acknowledge a write on another model. Require a full native
+    // response before resuming the same-value optimization.
+    let modelChangedSinceConfigRead = false;
     // Keep a small number of early announcements separate until session/new
     // identifies the root. A later child cannot overwrite even an empty root list.
     const availableCommandsRef = yield* Ref.make<
@@ -698,7 +703,11 @@ export const make = (
           Ref.get(configOptionsRef).pipe(
             Effect.flatMap((configOptions) => {
               const existing = findSessionConfigOption(configOptions, configId);
-              if (existing && configOptionCurrentValueMatches(existing, value)) {
+              if (
+                !modelChangedSinceConfigRead &&
+                existing &&
+                configOptionCurrentValueMatches(existing, value)
+              ) {
                 return Effect.succeed({
                   configOptions,
                 } satisfies EffectAcpSchema.SetSessionConfigOptionResponse);
@@ -720,7 +729,14 @@ export const make = (
                 "session/set_config_option",
                 requestPayload,
                 acp.agent.setSessionConfigOption(requestPayload),
-              ).pipe(Effect.tap((response) => updateConfigOptions(response)));
+              ).pipe(
+                Effect.tap((response) => updateConfigOptions(response)),
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    modelChangedSinceConfigRead = false;
+                  }),
+                ),
+              );
             }),
           ),
         ),
@@ -1196,6 +1212,12 @@ export const make = (
               "session/set_model",
               requestPayload,
               acp.agent.setSessionModel(requestPayload),
+            ).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  modelChangedSinceConfigRead = true;
+                }),
+              ),
             );
           }),
         ),

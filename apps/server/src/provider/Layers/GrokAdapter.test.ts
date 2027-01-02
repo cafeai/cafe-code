@@ -266,6 +266,7 @@ interface InMemoryGrokMockOptions {
   readonly failLoadSession?: boolean;
   readonly emitLoadReplay?: boolean;
   readonly exitOnSetConfigOption?: boolean;
+  readonly liveEffort?: "confirm" | "ignore";
   readonly failPrompt?: boolean;
   readonly disableUnderscoreUsage?: boolean;
   readonly grokHome?: string;
@@ -412,6 +413,7 @@ function makeInMemoryGrokAdapter(
     }> = [];
     let currentModeId = "ask";
     let currentModelId = "grok-build";
+    let currentEffort = "medium";
     let promptCount = 0;
     let nextServerRpcId = 1;
     const cancelledSessions = new Set<string>();
@@ -434,6 +436,28 @@ function makeInMemoryGrokAdapter(
           { value: "gpt-5.3-codex[reasoning=medium,fast=false]", name: "Codex 5.3" },
         ],
       },
+      // Put the unrelated mode first to make accidental first-match routing
+      // visible. The live effort may differ from the CLI startup argument.
+      ...(mockOptions.liveEffort
+        ? [
+            {
+              id: "model_mode",
+              name: "Mode",
+              category: "thought_level",
+              type: "select",
+              currentValue: "speed",
+              options: [{ value: "speed", name: "Speed" }],
+            },
+            {
+              id: "reasoning_effort",
+              name: "Reasoning effort",
+              category: "thought_level",
+              type: "select",
+              currentValue: currentEffort,
+              options: ["high", "medium", "low"].map((value) => ({ value, name: value })),
+            },
+          ]
+        : []),
     ];
     const makeModelState = () => ({
       currentModelId: mockGrokAcpModels.some((m) => m.modelId === currentModelId)
@@ -937,8 +961,17 @@ function makeInMemoryGrokAdapter(
                   });
                 } else if (msg.method === "session/set_model") {
                   currentModelId = String(params.modelId ?? currentModelId);
+                  // A model change can reset effort without publishing fresh
+                  // configOptions. Only the next native setter sees this value.
+                  if (mockOptions.liveEffort) currentEffort = "low";
                   yield* send({ jsonrpc: "2.0", id: msg.id, result: {} });
                 } else if (msg.method === "session/set_config_option") {
+                  if (
+                    mockOptions.liveEffort === "confirm" &&
+                    params.configId === "reasoning_effort"
+                  ) {
+                    currentEffort = String(params.value);
+                  }
                   if (mockOptions.exitOnSetConfigOption) {
                     running = false;
                     yield* Deferred.succeed(exitCode, ChildProcessSpawner.ExitCode(7)).pipe(
@@ -1618,6 +1651,139 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
         assert.equal(delta.payload.delta, "hello from mock");
       }
 
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("reconciles Grok's live effort even when cached startup intent already matches", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("grok-live-effort");
+      const { adapter, requests, spawns, awaitRequest } = yield* makeInMemoryGrokAdapter({
+        liveEffort: "confirm",
+      });
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("grok"),
+        model: "grok-build",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      } as const;
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("grok"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        modelSelection,
+      });
+      yield* adapter.sendTurn({ threadId, input: "hello", attachments: [], modelSelection });
+      yield* awaitRequest("session/prompt");
+      assert.lengthOf(spawns, 1);
+      const writes = requests.filter((entry) => entry.method === "session/set_config_option");
+      assert.lengthOf(writes, 1);
+      assert.deepInclude(writes[0]?.params, { configId: "reasoning_effort", value: "high" });
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("withholds the prompt when Grok answers a setter without adopting the effort", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("grok-ignored-effort");
+      const { adapter, requests } = yield* makeInMemoryGrokAdapter({ liveEffort: "ignore" });
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("grok"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+      });
+      const error = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "hello",
+          attachments: [],
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("grok"),
+            model: "grok-build",
+            options: [{ id: "reasoningEffort", value: "low" }],
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterValidationError");
+      assert.isTrue(requests.some((entry) => entry.method === "session/set_config_option"));
+      assert.isFalse(requests.some((entry) => entry.method === "session/prompt"));
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("reconfirms a matching cached effort after a silent model reset", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("grok-silent-effort-reset");
+      const { adapter, requests, awaitRequest, spawns } = yield* makeInMemoryGrokAdapter({
+        liveEffort: "confirm",
+      });
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("grok"),
+        model: "grok-build",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      } as const;
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("grok"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        modelSelection,
+      });
+      yield* adapter.sendTurn({
+        threadId,
+        input: "hello",
+        attachments: [],
+        modelSelection: { ...modelSelection, model: "grok-mock-alt" },
+      });
+      yield* awaitRequest("session/prompt");
+      assert.lengthOf(spawns, 1);
+      const switchIndex = requests.findIndex((entry) => entry.method === "session/set_model");
+      assert.isAtLeast(switchIndex, 0);
+      const afterSwitch = requests.slice(switchIndex + 1);
+      const acknowledgment = afterSwitch.findIndex(
+        (entry) => entry.method === "session/set_config_option",
+      );
+      assert.isAtLeast(acknowledgment, 0);
+      assert.deepInclude(afterSwitch[acknowledgment]?.params, {
+        configId: "reasoning_effort",
+        value: "medium",
+      });
+      assert.isAbove(
+        afterSwitch.findIndex((entry) => entry.method === "session/prompt"),
+        acknowledgment,
+      );
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
+  it.effect("checks the new Grok model before carrying over the same effort", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("grok-changing-model-effort");
+      const { adapter, requests } = yield* makeInMemoryGrokAdapter();
+      const modelSelection = {
+        instanceId: ProviderInstanceId.make("grok"),
+        model: "grok-build",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      } as const;
+      yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("grok"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        modelSelection,
+      });
+      const error = yield* adapter
+        .sendTurn({
+          threadId,
+          input: "hello",
+          attachments: [],
+          modelSelection: { ...modelSelection, model: "grok-mock-alt" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(error._tag, "ProviderAdapterValidationError");
+      assert.isFalse(requests.some((entry) => entry.method === "session/set_model"));
+      assert.isFalse(requests.some((entry) => entry.method === "session/prompt"));
       yield* adapter.stopSession(threadId);
     }),
   );

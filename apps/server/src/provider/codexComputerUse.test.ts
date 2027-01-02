@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 // @effect-diagnostics-next-line nodeBuiltinImport:off
 import { dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
+import type { CodexAppServerClientShape } from "effect-codex-app-server/client";
+import type { ClientRequestResponsesByMethod } from "effect-codex-app-server/rpc";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { redactCodexDesktopToolPayload } from "./archivedToolPrivacy.ts";
 import {
@@ -55,6 +57,43 @@ const redactComputerCall = (title: unknown, tool = "js") =>
   });
 
 describe("Codex Computer Use", () => {
+  it("asks for effective project values only and preserves a disabled native registration", async () => {
+    const replies: Partial<ClientRequestResponsesByMethod> = {
+      "configRequirements/read": { requirements: null },
+      "config/read": {
+        config: { mcp_servers: { cua_repl: { enabled: false } }, features: {} },
+        origins: {},
+      },
+    };
+    const calls: Array<[string, unknown]> = [];
+    const request: CodexAppServerClientShape["request"] = (method, params) => {
+      calls.push([method, params]);
+      const reply = replies[method];
+      if (reply === undefined) return Effect.die("Unexpected preflight request");
+      return Effect.succeed(reply);
+    };
+    const registration = computerUseRegistration({
+      resources: "/app",
+      helper: "/helper",
+      supportHome: "/temporary",
+    });
+    const result = await Effect.runPromise(
+      resolveComputerUse({
+        prepared: { platform: "macos", registration, settingsPath: "/settings" },
+        client: { request },
+        platformOs: "macos",
+        cwd: "/project/subdirectory",
+      }),
+    );
+    // Native settings still block registration before any catalog lookup,
+    // even when the new app server returns no setting provenance.
+    expect(result).toBeUndefined();
+    expect(calls).toEqual([
+      ["configRequirements/read", undefined],
+      ["config/read", { cwd: "/project/subdirectory", excludeOrigins: true }],
+    ]);
+  });
+
   it("never sends native Windows paths to a WSL or different-host app-server", async () => {
     let called = false;
     const registration = computerUseRegistration({

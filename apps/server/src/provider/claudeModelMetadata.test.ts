@@ -366,6 +366,56 @@ describe("Claude native model metadata", () => {
       ])?.[0]?.supportedEffortLevels,
     ).toEqual(["high", "max"]);
   });
+  it("respects the selected native row's effort and Fast limits in either context order", () => {
+    // This model offers two contexts and defaults to the unsuffixed one.
+    const slug = "claude-opus-4-8";
+    const base = {
+      value: slug,
+      displayName: "Base",
+      supportsFastMode: false,
+      supportedEffortLevels: ["medium"],
+    };
+    const extended = {
+      value: slug + "[1m]",
+      displayName: "Extended",
+      supportsFastMode: true,
+      supportedEffortLevels: ["medium", "xhigh", "max"],
+    };
+    const caps = getClaudeModelCapabilities(slug);
+    for (const rows of [
+      [base, extended],
+      [extended, base],
+    ]) {
+      const native = normalizeClaudeNativeModels(rows);
+      const picker = reconcileClaudeModels(
+        [{ slug, name: "Opus", isCustom: false, capabilities: caps }],
+        native,
+        createModelCapabilities({ optionDescriptors: [] }),
+      );
+      const selected = picker.find((row) => row.slug === slug);
+      expect(selected?.name).toBe(base.displayName);
+      const available = reconcileClaudeModelCapabilities(caps, findClaudeNativeModel(native, slug));
+      expect(selected?.capabilities).toEqual(available);
+      const session = resolveClaudeModelSessionOptions(
+        createModelSelection(ProviderInstanceId.make("claudeAgent"), slug, [
+          { id: "effort", value: "max" },
+          { id: "fastMode", value: true },
+          { id: "ultracode", value: true },
+        ]),
+        available,
+        "2.1.358",
+      );
+      expect(session.apiModelId).toBe(slug);
+      expect(session.effectiveEffort).toBe("medium");
+      expect(session.settings.fastMode).toBeUndefined();
+      expect(session.settings.ultracode).toBeUndefined();
+      expect(findClaudeNativeModel(native, extended.value)?.value).toBe(extended.value);
+    }
+    // A single context row still supplies capabilities for its sibling.
+    expect(findClaudeNativeModel([extended], slug)).toBe(extended);
+    expect(findClaudeNativeModel([base], extended.value)).toBe(base);
+  });
+
   it("matches explicit persisted IDs through native aliases", () => {
     const models = normalizeClaudeNativeModels([
       {
