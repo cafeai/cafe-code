@@ -1,7 +1,7 @@
 import type { ProviderOptionDescriptor } from "@cafecode/contracts";
 import { getProviderOptionCurrentValue } from "@cafecode/shared/model";
 import type { AppModelOption } from "../../modelSelection";
-import type { ThinkingLevel } from "./thinkingLevelDial.logic";
+import { orderThinkingLevels, type ThinkingLevel } from "./thinkingLevelDial.logic";
 
 const families = ["luna", "terra", "sol", "astra"] as const;
 export type CelestialFamily = (typeof families)[number];
@@ -48,6 +48,52 @@ export interface CelestialControls {
   readonly persistent: ThinkingLevel | undefined;
   readonly fast: { readonly enabled: boolean; readonly toggle: () => void } | null;
   readonly onChange: (id: string) => void;
+}
+
+/** Claude and Grok both support every native revision. Use the exact visible
+ * account order, including future models. Aliases and missing selections stay
+ * in the searchable picker, and a single entry never links back to itself. */
+export function nativeModelCarousel(options: readonly AppModelOption[], selected: string) {
+  const rows = options.filter((row) => !row.isCustom);
+  const index = rows.findIndex((row) => row.slug === selected);
+  const model = rows[index];
+  if (!model) return null;
+  const neighbor = (offset: number) => {
+    const row = rows[(index + offset + rows.length) % rows.length];
+    return rows.length > 1 && row ? { model: row } : null;
+  };
+  return { current: { model }, previous: neighbor(-1), next: neighbor(1) };
+}
+
+/** A missing selector is valid for a model-only scene. An incompatible
+ * selector needs the conventional menu so no model choices disappear. */
+export function celestialReasoningLevels(
+  descriptor: ProviderOptionDescriptor | undefined,
+  maxStops: number,
+) {
+  if (!descriptor) return [];
+  if (
+    descriptor.type !== "select" ||
+    descriptor.id !== "reasoningEffort" ||
+    descriptor.promptInjectedValues?.length ||
+    descriptor.options.length > maxStops ||
+    descriptor.options.some(({ id }) => !id || id === "persistent") ||
+    new Set(descriptor.options.map(({ id }) => id)).size !== descriptor.options.length
+  )
+    return null;
+  return orderThinkingLevels(descriptor.options);
+}
+
+/** The track and the picture share the same physical stop centers, even
+ * when the composer is scaled, zoomed, or nested inside a mobile sheet. */
+export function celestialEffortStop(
+  clientX: number,
+  rail: Pick<DOMRect, "left" | "width">,
+  count: number,
+) {
+  if (rail.width <= 0 || count < 2) return null;
+  const fraction = Math.min(1, Math.max(0, (clientX - rail.left) / rail.width));
+  return Math.round(fraction * (count - 1));
 }
 
 /** Paid tiers are exact request values. Only show a binary switch when

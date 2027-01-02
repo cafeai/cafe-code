@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { claudePaperSunCatalog, claudePaperSunLevels, paperSunStop } from "./claudePaperSun.logic";
+import { claudePaperSunCatalog, claudePaperSunLevels } from "./claudePaperSun.logic";
+import { celestialEffortStop } from "./celestialPicker.logic";
 
 const native = (slug: string, name: string) => ({ slug, name, isCustom: false });
 const effort = (...ids: string[]) => ({
@@ -57,12 +58,12 @@ describe("Claude Paper Sun", () => {
   it("maps a captured gesture to the nearest offered level and clamps outside the track", () => {
     for (const width of [96, 275.5]) {
       const rail = { left: 30, width };
-      expect(paperSunStop(-10, rail, 5)).toBe(0);
-      expect(paperSunStop(30 + width * 0.53, rail, 5)).toBe(2);
-      expect(paperSunStop(30 + width * 0.53, rail, 2)).toBe(1);
-      expect(paperSunStop(30 + width * 2, rail, 3)).toBe(2);
-      expect(paperSunStop(40, rail, 1)).toBeNull();
+      expect(celestialEffortStop(-10, rail, 5)).toBe(0);
+      expect(celestialEffortStop(30 + width * 0.53, rail, 5)).toBe(2);
+      expect(celestialEffortStop(30 + width * 0.53, rail, 2)).toBe(1);
+      expect(celestialEffortStop(30 + width * 2, rail, 3)).toBe(2);
+      expect(celestialEffortStop(40, rail, 1)).toBeNull();
     }
-    expect(paperSunStop(0, { left: 0, width: 0 }, 5)).toBeNull();
+    expect(celestialEffortStop(0, { left: 0, width: 0 }, 5)).toBeNull();
   });
 });

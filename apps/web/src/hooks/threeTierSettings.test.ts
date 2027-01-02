@@ -171,6 +171,7 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
         celestialMode: true,
         geminiCelestialMode: true,
         claudePaperSun: true,
+        grokEventHorizon: true,
       }),
     );
     await hydrateDevicePreferences();
@@ -178,6 +179,7 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
       celestialMode: false,
       geminiCelestialMode: false,
       claudePaperSun: false,
+      grokEventHorizon: false,
     });
     for (const celestialMode of [true, false]) {
       updateDevicePreferences({ celestialMode });
@@ -218,6 +220,19 @@ describe("Device preferences, device keybindings, Desk sync, and read cursors", 
       __resetDevicePreferencesForTests();
       await hydrateDevicePreferences();
       expect(getDevicePreferencesSnapshot()).toMatchObject({ ...older, claudePaperSun });
+    }
+  });
+
+  it("keeps Event Horizon opt-in separate from the other three pickers across reloads", async () => {
+    const older = { celestialMode: true, geminiCelestialMode: true, claudePaperSun: true };
+    localStorage.setItem(DEVICE_PREFERENCES_STORAGE_KEY, JSON.stringify(older));
+    await hydrateDevicePreferences();
+    expect(getDevicePreferencesSnapshot()).toMatchObject({ ...older, grokEventHorizon: false });
+    for (const grokEventHorizon of [true, false]) {
+      updateDevicePreferences({ grokEventHorizon });
+      __resetDevicePreferencesForTests();
+      await hydrateDevicePreferences();
+      expect(getDevicePreferencesSnapshot()).toMatchObject({ ...older, grokEventHorizon });
     }
   });
 

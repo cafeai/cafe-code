@@ -9,6 +9,7 @@ import {
 import { createModelCapabilities } from "@cafecode/shared/model";
 import { compareSemverVersions } from "@cafecode/shared/semver";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -51,6 +52,10 @@ const EMPTY_CAPABILITIES: ModelCapabilities = createModelCapabilities({ optionDe
 const MINIMUM_GROK_VERSION = "1.0.4";
 const VERSION_PROBE_TIMEOUT_MS = 4_000;
 const GROK_ACP_PROBE_TIMEOUT_MS = 15_000;
+// Optional catalog discovery shares the normal probe deadline. Leave room for
+// the one-second native session close and for the event stream to drain.
+const GROK_CATALOG_TIMEOUT_MS = 3_000;
+const GROK_PROBE_CLEANUP_RESERVE_MS = 1_500;
 const GROK_WINDOWS_INITIALIZE_TIMEOUT_MS = 60_000;
 const GROK_INSPECT_TIMEOUT_MS = 8_000;
 const GROK_INSPECT_MAX_BYTES = 2 * 1024 * 1024;
@@ -262,6 +267,37 @@ function grokModelsFromSettings(
   );
 }
 
+const isSessionModelState = Schema.is(EffectAcpSchema.SessionModelState);
+
+/**
+ * The same authenticated child that opened the probe can finish fetching its
+ * account catalog after session/new. Grok's own `models` command waits for it
+ * through x.ai/models/list. The extension has a second result/error envelope
+ * inside JSON-RPC. An error must win even if a result accompanies it.
+ */
+function parseGrokModelCatalog(payload: unknown): EffectAcpSchema.SessionModelState | undefined {
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    ("error" in payload && payload.error != null) ||
+    !("result" in payload)
+  )
+    return undefined;
+  const state = payload.result;
+  // Bound the untyped extension before walking its entries. Never synthesize
+  // an entitlement from the subscription label or a model's display name.
+  if (
+    typeof state !== "object" ||
+    state === null ||
+    !("availableModels" in state) ||
+    !Array.isArray(state.availableModels) ||
+    state.availableModels.length > 256 ||
+    !isSessionModelState(state)
+  )
+    return undefined;
+  return state;
+}
+
 function buildDiscoveredModels(
   modelState: EffectAcpSchema.SessionModelState | null | undefined,
   promptCapabilities?: EffectAcpSchema.PromptCapabilities | null,
@@ -270,13 +306,25 @@ function buildDiscoveredModels(
   const seen = new Set<string>();
   const currentModelId = modelState.currentModelId?.trim();
   const discovered = modelState.availableModels.flatMap((model) => {
+    // An empty ID would otherwise normalize to the generic Grok Build alias.
+    if (
+      !model.modelId.trim() ||
+      model.modelId.length > 256 ||
+      /[\p{Cc}\p{Bidi_Control}]/u.test(model.modelId)
+    )
+      return [];
     const slug = resolveGrokAcpBaseModelId(model.modelId);
     if (!slug || seen.has(slug)) return [];
     seen.add(slug);
+    const label =
+      model.name.length <= 256 && !/[\p{Cc}\p{Bidi_Control}]/u.test(model.name)
+        ? model.name.trim()
+        : "";
+    const fallbackName = slug === "grok-5-beta" ? "Grok 5 Beta" : slug;
     return [
       {
         slug,
-        name: model.name.trim() || slug,
+        name: label && label !== slug ? label : fallbackName,
         isCustom: false,
         capabilities: buildGrokModelCapabilities(model, promptCapabilities),
       },
@@ -355,6 +403,7 @@ const discoverViaAcp = (
   initialized: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
+    let budgetStart = yield* Clock.currentTimeMillis;
     const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const runtime = yield* makeGrokAcpRuntime({
       grokSettings: settings,
@@ -376,7 +425,15 @@ const discoverViaAcp = (
       // Track only Cafe-owned phase names. Never retain payloads, provider
       // results, error bodies, or authentication arguments from this callback.
       requestLogger: (event) => {
-        if (event.method === "initialize" && event.status === "succeeded") return initialized;
+        if (event.method === "initialize" && event.status === "succeeded") {
+          // Windows has a separate handshake budget. Match runGrokAcpProbe
+          // when calculating how much time remains for optional discovery.
+          if (process.platform !== "win32") return initialized;
+          return Effect.gen(function* () {
+            budgetStart = yield* Clock.currentTimeMillis;
+            yield* initialized;
+          });
+        }
         return Effect.sync(() => {
           if (event.status !== "started") return;
           switch (event.method) {
@@ -399,7 +456,14 @@ const discoverViaAcp = (
     );
     const started = yield* runtime.start();
     observePhase("capabilities");
-    const [liveSteer, accountRateLimits] = yield* Effect.all(
+    const catalogBudget = Math.min(
+      GROK_CATALOG_TIMEOUT_MS,
+      budgetStart +
+        GROK_ACP_PROBE_TIMEOUT_MS -
+        GROK_PROBE_CLEANUP_RESERVE_MS -
+        (yield* Clock.currentTimeMillis),
+    );
+    const [liveSteer, accountRateLimits, catalog] = yield* Effect.all(
       [
         requestGrokExtension(runtime, "interject", {
           sessionId: "cafe-code-capability-probe-no-session",
@@ -422,6 +486,16 @@ const discoverViaAcp = (
           Effect.map((payload) => parseGrokAccountRateLimitsPayload(payload, checkedAt)),
           Effect.catch(() => Effect.succeed(undefined)),
         ),
+        // This is a read on the probe only. Older CLIs can reject it or
+        // ignore it entirely. Neither failure should invalidate a good login.
+        catalogBudget > 0
+          ? requestGrokExtension(runtime, "models/list", {}).pipe(
+              Effect.map(parseGrokModelCatalog),
+              Effect.timeoutOption(catalogBudget),
+              Effect.map(Option.getOrUndefined),
+              Effect.catch(() => Effect.succeed(undefined)),
+            )
+          : Effect.succeed(undefined),
       ],
       { concurrency: "unbounded" },
     );
@@ -434,8 +508,10 @@ const discoverViaAcp = (
     yield* runtime.drainEvents;
     yield* Fiber.interrupt(eventFiber);
     return {
+      // A fresh list replaces the startup snapshot, including any removals.
+      // Unioning the two would keep models withdrawn by the account.
       models: buildDiscoveredModels(
-        started.sessionSetupResult.models,
+        catalog ?? started.sessionSetupResult.models,
         started.initializeResult.agentCapabilities?.promptCapabilities,
       ),
       authenticateMetadata: readGrokAuthenticateMetadata(started.authenticateResult),

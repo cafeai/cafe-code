@@ -274,6 +274,7 @@ export function getClientSettings(): ClientSettings {
           "celestialMode",
           "geminiCelestialMode",
           "claudePaperSun",
+          "grokEventHorizon",
           "subagentTabBehavior",
         ]);
   return {
@@ -359,6 +360,7 @@ export function useSettings<T = UnifiedSettings>(
             celestialMode: devicePreferences.celestialMode,
             geminiCelestialMode: devicePreferences.geminiCelestialMode,
             claudePaperSun: devicePreferences.claudePaperSun,
+            grokEventHorizon: devicePreferences.grokEventHorizon,
             subagentTabBehavior: devicePreferences.subagentTabBehavior,
             notificationsEnabled: devicePreferences.notificationsEnabled,
             userInputNotificationsEnabled: devicePreferences.userInputNotificationsEnabled,

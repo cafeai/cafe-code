@@ -29,6 +29,16 @@ describe("page-owned settings reset", () => {
       getSettingsPageReset("/settings/chat-threads", settings, { desktop: true }).patch,
     ).toEqual({});
   });
+  it("includes Event Horizon only in an Appearance reset", () => {
+    const settings = { ...DEFAULT_UNIFIED_SETTINGS, grokEventHorizon: true };
+    expect(getSettingsPageReset("/settings/appearance", settings, { desktop: false })).toEqual({
+      patch: { grokEventHorizon: false },
+      labels: ["Event Horizon for Grok Build"],
+    });
+    expect(getSettingsPageReset("/settings/general", settings, { desktop: false }).patch).toEqual(
+      {},
+    );
+  });
   it("turns off visual plugins only on Plugins reset", () => {
     const settings = { ...DEFAULT_UNIFIED_SETTINGS, enabledRenderPlugins: ["slime"] };
     expect(getSettingsPageReset("/settings/plugins", settings, { desktop: false })).toEqual({

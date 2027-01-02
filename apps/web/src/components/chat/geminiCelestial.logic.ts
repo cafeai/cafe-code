@@ -1,7 +1,6 @@
 import type { ProviderOptionDescriptor } from "@cafecode/contracts";
 import type { AppModelOption } from "../../modelSelection";
-import type { CelestialControls } from "./celestialPicker.logic";
-import { orderThinkingLevels } from "./thinkingLevelDial.logic";
+import { celestialReasoningLevels, type CelestialControls } from "./celestialPicker.logic";
 
 // These are illustration pigments. The controls blend them into the current
 // theme independently of the native account and its actual option values.
@@ -47,17 +46,7 @@ export function geminiCelestialCatalog(options: readonly AppModelOption[], selec
  * the ordinary traits menu instead of dropping choices or guessing a stop.
  * The rail has room for four labeled touch targets at the smallest width. */
 export function geminiCelestialLevels(descriptor: ProviderOptionDescriptor | undefined) {
-  if (!descriptor) return [];
-  if (
-    descriptor.type !== "select" ||
-    descriptor.id !== "reasoningEffort" ||
-    descriptor.promptInjectedValues?.length ||
-    descriptor.options.length > 4 ||
-    descriptor.options.some(({ id }) => !id || id === "persistent") ||
-    new Set(descriptor.options.map(({ id }) => id)).size !== descriptor.options.length
-  )
-    return null;
-  return orderThinkingLevels(descriptor.options);
+  return celestialReasoningLevels(descriptor, 4);
 }
 
 export type GeminiCelestialPickerState = CelestialControls &

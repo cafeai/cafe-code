@@ -1655,6 +1655,33 @@ it.layer(grokAdapterTestLayer)("GrokAdapterLive", (it) => {
     }),
   );
 
+  it.effect("binds a late Grok 5 Beta choice before prompting even if session/new omitted it", () =>
+    Effect.gen(function* () {
+      const { adapter, requests, awaitRequest } = yield* makeInMemoryGrokAdapter();
+      const threadId = ThreadId.make("grok-late-catalog");
+      const modelSelection = { instanceId: ProviderInstanceId.make("grok"), model: "grok-5-beta" };
+      const session = yield* adapter.startSession({
+        threadId,
+        provider: ProviderDriverKind.make("grok"),
+        cwd: process.cwd(),
+        runtimeMode: "full-access",
+        modelSelection,
+      });
+      assert.equal(session.model, modelSelection.model);
+      yield* adapter.sendTurn({ threadId, input: "hello", attachments: [], modelSelection });
+      yield* awaitRequest("session/prompt");
+      const delivered = requests.filter(
+        ({ method }) => method === "session/set_model" || method === "session/prompt",
+      );
+      assert.deepEqual(
+        delivered.map(({ method }) => method),
+        ["session/set_model", "session/prompt"],
+      );
+      assert.deepInclude(delivered[0]?.params, { modelId: modelSelection.model });
+      yield* adapter.stopSession(threadId);
+    }),
+  );
+
   it.effect("reconciles Grok's live effort even when cached startup intent already matches", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("grok-live-effort");

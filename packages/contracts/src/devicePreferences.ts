@@ -30,6 +30,7 @@ import {
   DEFAULT_DEFAULT_EDITOR,
   DEFAULT_DESK_ENABLED,
   DEFAULT_GEMINI_CELESTIAL_MODE,
+  DEFAULT_GROK_EVENT_HORIZON,
   DEFAULT_INTERFACE_SCALE_PERCENT,
   DEFAULT_PDF_SIZING_MODE,
   DEFAULT_POWER_SAVE_BLOCKER_MODE,
@@ -188,6 +189,9 @@ export const DevicePreferencesSchema = Schema.Struct({
   claudePaperSun: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_CLAUDE_PAPER_SUN)),
   ),
+  grokEventHorizon: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_GROK_EVENT_HORIZON)),
+  ),
   languagePreference: UiLanguagePreference.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_UI_LANGUAGE_PREFERENCE)),
   ),
@@ -291,6 +295,7 @@ export const DevicePreferencesPatch = Schema.Struct({
   celestialMode: Schema.optionalKey(Schema.Boolean),
   geminiCelestialMode: Schema.optionalKey(Schema.Boolean),
   claudePaperSun: Schema.optionalKey(Schema.Boolean),
+  grokEventHorizon: Schema.optionalKey(Schema.Boolean),
   languagePreference: Schema.optionalKey(UiLanguagePreference),
   chatClickBehavior: Schema.optionalKey(ChatClickBehavior),
   subagentTabBehavior: Schema.optionalKey(SubagentTabBehavior),
@@ -355,6 +360,7 @@ export function extractDevicePreferences(
       | "celestialMode"
       | "geminiCelestialMode"
       | "claudePaperSun"
+      | "grokEventHorizon"
       | "subagentTabBehavior"
     >
   >,
@@ -369,6 +375,7 @@ export function extractDevicePreferences(
     celestialMode: DEFAULT_CELESTIAL_MODE,
     geminiCelestialMode: DEFAULT_GEMINI_CELESTIAL_MODE,
     claudePaperSun: DEFAULT_CLAUDE_PAPER_SUN,
+    grokEventHorizon: DEFAULT_GROK_EVENT_HORIZON,
     languagePreference: source.languagePreference,
     chatClickBehavior: source.chatClickBehavior,
     // Existing users may keep all ordinary chats open. Do not infer a

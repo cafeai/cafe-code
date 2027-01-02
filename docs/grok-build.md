@@ -12,6 +12,12 @@ New Grok instances use a private provider home by default. Click **Log in** on t
 
 For API-key authentication, add `XAI_API_KEY` as a sensitive environment entry on the Grok provider instance. Cafe selects it only when the connected CLI advertises `xai.api_key`; otherwise it uses an advertised cached noninteractive login method. Secrets remain server-side and redacted from settings responses.
 
+## Choosing Grok 5 Beta
+
+In **Settings → Agents → Accounts**, refresh provider status for the Grok Build account you use in Cafe. Then open the composer's model picker and select **Grok 5 Beta** (`grok-5-beta`). The optional **Event Horizon** picker in Appearance uses the same account and model list.
+
+Cafe requests the account catalog through the same [native model listing](https://github.com/xai-org/grok-build/blob/2bdd1d6a6369de0e8c68132ea4539e9abd9e14a8/crates/codegen/xai-grok-shell/src/cli_models.rs) used by `grok models`. That catalog can arrive after the CLI opens its initial session. If the request fails or times out, Cafe keeps the session list. [Grok 5 Beta access](https://docs.grok.com/build/agents-window/models/grok-5-beta) depends on the signed-in account. If it is missing, check for hidden models, update Grok Build, and verify the CLI and Cafe are using the same account and provider home.
+
 ## Runtime behavior
 
 Grok Build 1.0.116 can announce prompt commands during initialization. After the connection check succeeds, Cafe can show `/compact`, `/context`, `/session-info`, `/deep-research` and `/workflow` when advertised. A command list from the active session replaces the initial list, even if it is empty. Session and permission controls remain in Cafe.

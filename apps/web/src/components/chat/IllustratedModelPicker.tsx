@@ -11,18 +11,30 @@ import {
   type PointerEvent,
 } from "react";
 import { useUiLocale } from "~/i18n";
-import { ClaudeAI } from "../Icons";
+import { ClaudeAI, GrokIcon } from "../Icons";
 import { Button } from "../ui/button";
 import { SkyButton } from "./CelestialPicker";
-import { paperSunStop, type ClaudePaperSunState } from "./claudePaperSun.logic";
+import { celestialEffortStop, type CelestialControls } from "./celestialPicker.logic";
+import type { ClaudePaperSunState } from "./claudePaperSun.logic";
+import type { GrokEventHorizonState } from "./grokEventHorizon.logic";
 import "./claudePaperSun.css";
+import "./grokEventHorizon.css";
 
-// Keep the print out of startup and the ordinary picker. The controls are
-// usable even while the artwork loads or an older chunk is unavailable.
-const Scene = lazy(() =>
+// Each provider loads only its own artwork, only on demand. The controls
+// remain usable while artwork loads or an older chunk is unavailable.
+const PaperSun = lazy(() =>
   import("./ClaudePaperSunScene").then(
     (module) => ({ default: module.ClaudePaperSunScene }),
     () => ({ default: () => <ClaudeAI aria-hidden="true" className="m-auto size-14" /> }),
+  ),
+);
+
+const EventHorizon = lazy(() =>
+  import("./GrokEventHorizonScene").then(
+    (module) => ({ default: module.GrokEventHorizonScene }),
+    () => ({
+      default: () => <GrokIcon className="m-auto size-14 fill-current dark:fill-current" />,
+    }),
   ),
 );
 
@@ -36,7 +48,7 @@ type Gesture = {
 /** The slider and the picture use the same stop geometry. Explicit capture
  * keeps the press bound to one surface even when the pointer crosses the
  * edge of a popover. A native range remains available for keyboard and AT. */
-function usePaperSunDrag(state: ClaudePaperSunState, active: boolean) {
+function useSceneDrag(state: CelestialControls, active: boolean) {
   const rail = useRef<HTMLDivElement>(null);
   const gesture = useRef<Gesture | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
@@ -62,7 +74,9 @@ function usePaperSunDrag(state: ClaudePaperSunState, active: boolean) {
   }, [state.ownerKey, enabled, cancel]);
 
   const stopAt = (event: PointerEvent<HTMLElement>) =>
-    rail.current ? paperSunStop(event.clientX, rail.current.getBoundingClientRect(), count) : null;
+    rail.current
+      ? celestialEffortStop(event.clientX, rail.current.getBoundingClientRect(), count)
+      : null;
 
   function handlers(artwork: boolean) {
     if (!enabled) return {};
@@ -112,20 +126,23 @@ function usePaperSunDrag(state: ClaudePaperSunState, active: boolean) {
   return { rail, preview, handlers, cancel };
 }
 
-export function ClaudePaperSunPicker({
+/** Paper Sun and Event Horizon share the same touch targets, range and
+ * keyboard behavior. Event Horizon overrides the base Paper Sun styles. */
+export function IllustratedModelPicker({
   state,
   active,
   onAllModels,
   onModelChange,
 }: {
-  state: ClaudePaperSunState;
+  state: ClaudePaperSunState | GrokEventHorizonState;
   active: boolean;
   onAllModels: () => void;
   onModelChange: (slug: string) => void;
 }) {
   const locale = useUiLocale();
   const { current, previous, next, levels, value, fast, defaultLevel } = state;
-  const { rail, preview, handlers, cancel } = usePaperSunDrag(state, active);
+  const { rail, preview, handlers, cancel } = useSceneDrag(state, active);
+  const grok = state.provider === "grok";
   const count = levels.length;
   const selected = preview ?? levels.findIndex((level) => level.id === value);
   const position = selected >= 0 && count > 1 ? selected / (count - 1) : 0.5;
@@ -134,11 +151,16 @@ export function ClaudePaperSunPicker({
   const style = {
     "--paper-count": Math.max(count, 1),
     "--paper-position": position * 100 + "%",
-    "--paper-turn": selected * 86 + "deg",
+    // A half-turn keeps Grok's diagonal aligned at every stop.
+    "--paper-turn": selected * (grok ? 180 : 86) + "deg",
   } as CSSProperties;
 
   return (
-    <div className="claude-paper-sun" style={style} data-scrubbing={preview !== null || undefined}>
+    <div
+      className={grok ? "claude-paper-sun grok-horizon" : "claude-paper-sun"}
+      style={style}
+      data-scrubbing={preview !== null || undefined}
+    >
       <div className="claude-paper-print">
         <div
           className="claude-paper-art"
@@ -148,7 +170,15 @@ export function ClaudePaperSunPicker({
         >
           {active && (
             <Suspense fallback={null}>
-              <Scene family={current.family} effort={position} fast={fast?.enabled ?? false} />
+              {grok ? (
+                <EventHorizon model={current.model.slug} effort={position} />
+              ) : (
+                <PaperSun
+                  family={state.current.family}
+                  effort={position}
+                  fast={fast?.enabled ?? false}
+                />
+              )}
             </Suspense>
           )}
         </div>
@@ -231,7 +261,7 @@ export function ClaudePaperSunPicker({
                 ))}
                 {selected >= 0 && (
                   <div className="claude-paper-hand">
-                    <ClaudeAI />
+                    {grok ? <GrokIcon className="fill-current dark:fill-current" /> : <ClaudeAI />}
                   </div>
                 )}
               </div>

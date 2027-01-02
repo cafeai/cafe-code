@@ -909,6 +909,101 @@ describe("provider-specific composer menu actions", () => {
     });
   });
 
+  it("keeps Grok 5 Beta selectable in both pickers and commits Event Horizon drags on release", async (context) => {
+    const owner = createComposerOwner(context, "composer-controls");
+    await owner.run(async () => {
+      const instanceId = ProviderInstanceId.make("grok-work");
+      const beta = "grok-5-beta";
+      const work: ServerProvider = {
+        ...provider("grok", instanceId, "Grok work"),
+        models: [
+          {
+            slug: "grok-4.7",
+            name: "Grok 4.7",
+            isCustom: false,
+            capabilities: createModelCapabilities({ optionDescriptors: [] }),
+          },
+          {
+            slug: beta,
+            name: "Grok 5 Beta",
+            isCustom: false,
+            capabilities: createModelCapabilities({
+              optionDescriptors: [
+                {
+                  id: "reasoningEffort",
+                  label: "Reasoning",
+                  type: "select",
+                  currentValue: "medium",
+                  options: [
+                    { id: "max", label: "Max" },
+                    { id: "high", label: "High" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "low", label: "Low" },
+                  ],
+                },
+              ],
+            }),
+          },
+        ],
+      };
+      const modelSelection = createModelSelection(instanceId, "grok-4.7");
+      await using fixture = await mountComposer(
+        1100,
+        {
+          activeThread: { ...thread(), session: null, modelSelection },
+          activeThreadModelSelection: modelSelection,
+          providerStatuses: [provider("grok", "grok-personal", "Grok personal"), work],
+          settings: {
+            ...DEFAULT_UNIFIED_SETTINGS,
+            claudePaperSun: true,
+            geminiCelestialMode: true,
+            celestialMode: true,
+          },
+        },
+        owner,
+      );
+      const selection = () => fixture.composerRef.current?.getSendContext().selectedModelSelection;
+      const trigger = page.getByRole("button", { name: /Celestial mode/ });
+      const slider = page.getByRole("slider", { name: "Reasoning effort" });
+      const click = (name: string) => owner.observe("selection", () => button(name).click());
+      expect(trigger.elements()).toHaveLength(0);
+      await fixture.update({ settings: { ...DEFAULT_UNIFIED_SETTINGS, grokEventHorizon: true } });
+      await owner.observe("controls", () => trigger.click());
+      // A model with no native reasoning selector must still offer navigation.
+      await click("Next model");
+      await owner.observe("assertion", () =>
+        expect.element(slider).toHaveAttribute("aria-valuetext", "Medium"),
+      );
+      expect(button("All models").element()).toHaveTextContent("Grok 5 Beta");
+      expect(button("Fast mode").elements()).toHaveLength(0);
+      const art = document.querySelector<HTMLElement>(".grok-horizon .claude-paper-art")!;
+      await dragComposerEffort(owner, art, "right", async () => {
+        await owner.observe("assertion", () =>
+          expect.element(slider).toHaveAttribute("aria-valuetext", "Max"),
+        );
+        expect(selection()).toEqual(
+          createModelSelection(instanceId, beta, [{ id: "reasoningEffort", value: "medium" }]),
+        );
+      });
+      await owner.observe("assertion", () =>
+        expect
+          .poll(selection)
+          .toEqual(
+            createModelSelection(instanceId, beta, [{ id: "reasoningEffort", value: "max" }]),
+          ),
+      );
+      await click("Previous model");
+      await click("All models");
+      await owner.observe("selection", () =>
+        page.getByRole("listbox").getByText("Grok 5 Beta", { exact: true }).click(),
+      );
+      await owner.observe("assertion", () =>
+        expect.poll(selection).toMatchObject({ instanceId, model: beta }),
+      );
+      expect(fixture.onSend).not.toHaveBeenCalled();
+    });
+  });
+
   it("uses live Claude names and commits Paper Sun drags only on release for the same selector", async (context) => {
     const owner = createComposerOwner(context, "composer-controls");
     await owner.run(async () => {

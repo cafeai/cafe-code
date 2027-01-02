@@ -397,6 +397,20 @@ const SETTINGS_SEARCH_INDEX: readonly IndexedEntry[] = [
       ),
   },
   {
+    id: "appearance.grokEventHorizon",
+    path: "/settings/appearance",
+    kind: "setting",
+    title: (locale) => uiText("Event Horizon for Grok Build", undefined, undefined, locale),
+    section: section.effects,
+    keywords: (locale) =>
+      uiText(
+        "Grok, xAI, Celestial mode, model picker, reasoning effort, slider, black hole",
+        undefined,
+        "settings search keywords",
+        locale,
+      ),
+  },
+  {
     id: "appearance.animateWhileUnfocused",
     path: "/settings/appearance",
     kind: "setting",

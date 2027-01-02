@@ -1,6 +1,6 @@
 import type { ProviderOptionDescriptor } from "@cafecode/contracts";
 import type { AppModelOption } from "../../modelSelection";
-import type { CelestialControls } from "./celestialPicker.logic";
+import { nativeModelCarousel, type CelestialControls } from "./celestialPicker.logic";
 import type { PaperSunFamily } from "./ClaudePaperSunArt";
 import { orderThinkingLevels } from "./thinkingLevelDial.logic";
 
@@ -21,21 +21,12 @@ function landscape(slug: string): PaperSunFamily | "other" {
 }
 
 export function claudePaperSunCatalog(options: readonly AppModelOption[], selected: string) {
-  // Multiple revisions can have different Fast and effort support. Preserve
-  // each one and its position in the user's list, even for the same family.
-  const rows = options.filter((row) => !row.isCustom);
-  const index = rows.findIndex((row) => row.slug === selected);
-  const model = rows[index];
-  if (!model) return null;
-  const neighbor = (offset: number) => {
-    const row = rows[(index + offset + rows.length) % rows.length];
-    return rows.length > 1 && row ? { model: row } : null;
-  };
+  const carousel = nativeModelCarousel(options, selected);
+  if (!carousel) return null;
   return {
     provider: "claudeAgent" as const,
-    current: { model, family: landscape(model.slug) },
-    previous: neighbor(-1),
-    next: neighbor(1),
+    ...carousel,
+    current: { ...carousel.current, family: landscape(carousel.current.model.slug) },
   };
 }
 
@@ -56,18 +47,6 @@ export function claudePaperSunLevels(descriptor: ProviderOptionDescriptor | unde
   )
     return null;
   return orderThinkingLevels(levels);
-}
-
-/** The track and the picture share the same physical stop centers, even
- * when the composer is scaled, zoomed, or nested inside a mobile sheet. */
-export function paperSunStop(
-  clientX: number,
-  rail: Pick<DOMRect, "left" | "width">,
-  count: number,
-) {
-  if (rail.width <= 0 || count < 2) return null;
-  const fraction = Math.min(1, Math.max(0, (clientX - rail.left) / rail.width));
-  return Math.round(fraction * (count - 1));
 }
 
 export type ClaudePaperSunState = CelestialControls &

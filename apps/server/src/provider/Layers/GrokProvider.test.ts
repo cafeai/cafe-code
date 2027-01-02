@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -108,6 +109,135 @@ const checkGrokProviderStatus = (
   provideGrokTestProcessSpawner(
     settings.binaryPath || "grok",
     checkGrokProviderStatusLive(settings, cwd, environment),
+  );
+
+// Simulate a bundled startup catalog on an authenticated account. A later
+// models/list response can replace it once Grok has finished its fetch.
+const probeWithCatalog = (catalog?: unknown, hung?: Deferred.Deferred<void>) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (!ChildProcess.isStandardCommand(command)) {
+          return Effect.die("Unexpected pipeline command");
+        }
+        if (command.args.length === 1 && command.args[0] === "--version") {
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(7_101),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.make(encoder.encode("grok 1.0.4\n")),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        }
+        if (command.args.includes("inspect")) {
+          return Effect.succeed(
+            ChildProcessSpawner.makeHandle({
+              pid: ChildProcessSpawner.ProcessId(7_102),
+              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              isRunning: Effect.succeed(false),
+              kill: () => Effect.void,
+              unref: Effect.succeed(Effect.void),
+              stdin: Sink.drain,
+              stdout: Stream.make(encoder.encode('{"skills":[]}\n')),
+              stderr: Stream.empty,
+              all: Stream.empty,
+              getInputFd: () => Sink.drain,
+              getOutputFd: () => Stream.empty,
+            }),
+          );
+        }
+        return Effect.gen(function* () {
+          const output = yield* Queue.unbounded<Uint8Array>();
+          let pending = "";
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(7_103),
+            exitCode: Effect.never,
+            isRunning: Effect.succeed(true),
+            kill: () => Effect.void,
+            unref: Effect.succeed(Effect.void),
+            stdin: Sink.forEach((chunk: Uint8Array) =>
+              Effect.gen(function* () {
+                pending += decoder.decode(chunk, { stream: true });
+                const lines = pending.split("\n");
+                pending = lines.pop() ?? "";
+                for (const line of lines) {
+                  if (!line.trim()) continue;
+                  const req = decodeProviderJsonString(line) as {
+                    readonly id?: string | number;
+                    readonly method: string;
+                  };
+                  if (req.id === undefined) continue;
+                  let response: unknown;
+                  if (req.method === "initialize") {
+                    response = {
+                      jsonrpc: "2.0",
+                      id: req.id,
+                      result: {
+                        protocolVersion: 1,
+                        authMethods: [{ id: "cached_token", name: "Cached" }],
+                      },
+                    };
+                  } else if (req.method === "authenticate") {
+                    response = {
+                      jsonrpc: "2.0",
+                      id: req.id,
+                      result: { _meta: { subscription_tier: "Ultra" } },
+                    };
+                  } else if (req.method === "session/new") {
+                    response = {
+                      jsonrpc: "2.0",
+                      id: req.id,
+                      result: {
+                        sessionId: "in-memory-session",
+                        models: {
+                          currentModelId: "grok-build",
+                          availableModels: [{ modelId: "grok-build", name: "Grok Build" }],
+                        },
+                      },
+                    };
+                  } else if (req.method === "_x.ai/models/list" && hung) {
+                    yield* Deferred.succeed(hung, undefined);
+                    continue;
+                  } else if (req.method === "_x.ai/models/list" && catalog !== undefined) {
+                    response = { jsonrpc: "2.0", id: req.id, result: catalog };
+                  } else {
+                    response = {
+                      jsonrpc: "2.0",
+                      id: req.id,
+                      error: { code: -32601, message: "Method not found" },
+                    };
+                  }
+                  yield* Queue.offer(
+                    output,
+                    encoder.encode(`${encodeProviderJsonString(response)}\n`),
+                  );
+                }
+              }),
+            ),
+            stdout: Stream.fromQueue(output),
+            stderr: Stream.empty,
+            all: Stream.empty,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+          });
+        });
+      });
+      return yield* checkGrokProviderStatusLive(
+        decodeGrokSettings({ binaryPath: "/test-only/grok" }),
+        process.cwd(),
+        {},
+      ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    }),
   );
 
 describe("Grok ACP qualification deadline", () => {
@@ -474,124 +604,86 @@ if (args.length === 1 && args[0] === "--version") {
   );
 
   it.effect("does not advertise live steer when the xAI extension is absent", () =>
-    Effect.scoped(
+    Effect.gen(function* () {
+      const snapshot = yield* probeWithCatalog();
+      expect(snapshot.status).toBe("ready");
+      expect(snapshot.runtimeCapabilities?.liveSteer).toBe("unsupported");
+      expect(snapshot.auth.label).toBe("Ultra");
+      expect(snapshot.models.map(({ slug }) => slug)).toEqual(["grok-build"]);
+    }),
+  );
+
+  const betaCatalog = {
+    currentModelId: "grok-4.7",
+    availableModels: [
+      {
+        modelId: "grok-5-beta",
+        name: "grok-5-beta",
+        _meta: { supportsReasoningEffort: true, reasoningEffort: "medium" },
+      },
+      { modelId: "grok-4.7", name: "Grok 4.7" },
+      { modelId: "grok-5-beta", name: "Duplicate" },
+    ],
+  };
+
+  it.effect(
+    "offers Grok 5 Beta from the settled account catalog without changing the default",
+    () =>
       Effect.gen(function* () {
-        const encoder = new TextEncoder();
-        const decoder = new TextDecoder();
-        const spawner = ChildProcessSpawner.make((command) => {
-          if (!ChildProcess.isStandardCommand(command)) {
-            return Effect.die("Unexpected pipeline command");
-          }
-          if (command.args.length === 1 && command.args[0] === "--version") {
-            return Effect.succeed(
-              ChildProcessSpawner.makeHandle({
-                pid: ChildProcessSpawner.ProcessId(7_101),
-                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-                isRunning: Effect.succeed(false),
-                kill: () => Effect.void,
-                unref: Effect.succeed(Effect.void),
-                stdin: Sink.drain,
-                stdout: Stream.make(encoder.encode("grok 1.0.4\n")),
-                stderr: Stream.empty,
-                all: Stream.empty,
-                getInputFd: () => Sink.drain,
-                getOutputFd: () => Stream.empty,
-              }),
-            );
-          }
-          if (command.args.includes("inspect")) {
-            return Effect.succeed(
-              ChildProcessSpawner.makeHandle({
-                pid: ChildProcessSpawner.ProcessId(7_102),
-                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-                isRunning: Effect.succeed(false),
-                kill: () => Effect.void,
-                unref: Effect.succeed(Effect.void),
-                stdin: Sink.drain,
-                stdout: Stream.make(encoder.encode('{"skills":[]}\n')),
-                stderr: Stream.empty,
-                all: Stream.empty,
-                getInputFd: () => Sink.drain,
-                getOutputFd: () => Stream.empty,
-              }),
-            );
-          }
-          return Effect.gen(function* () {
-            const output = yield* Queue.unbounded<Uint8Array>();
-            let pending = "";
-            return ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(7_103),
-              exitCode: Effect.never,
-              isRunning: Effect.succeed(true),
-              kill: () => Effect.void,
-              unref: Effect.succeed(Effect.void),
-              stdin: Sink.forEach((chunk: Uint8Array) =>
-                Effect.gen(function* () {
-                  pending += decoder.decode(chunk, { stream: true });
-                  const lines = pending.split("\n");
-                  pending = lines.pop() ?? "";
-                  for (const line of lines) {
-                    if (!line.trim()) continue;
-                    const req = decodeProviderJsonString(line) as {
-                      readonly id?: string | number;
-                      readonly method: string;
-                    };
-                    if (req.id === undefined) continue;
-                    let response: unknown;
-                    if (req.method === "initialize") {
-                      response = {
-                        jsonrpc: "2.0",
-                        id: req.id,
-                        result: {
-                          protocolVersion: 1,
-                          authMethods: [{ id: "cached_token", name: "Cached" }],
-                        },
-                      };
-                    } else if (req.method === "authenticate") {
-                      response = { jsonrpc: "2.0", id: req.id, result: {} };
-                    } else if (req.method === "session/new") {
-                      response = {
-                        jsonrpc: "2.0",
-                        id: req.id,
-                        result: {
-                          sessionId: "in-memory-session",
-                          models: {
-                            currentModelId: "grok-build",
-                            availableModels: [{ modelId: "grok-build", name: "Grok Build" }],
-                          },
-                        },
-                      };
-                    } else {
-                      response = {
-                        jsonrpc: "2.0",
-                        id: req.id,
-                        error: { code: -32601, message: "Method not found" },
-                      };
-                    }
-                    yield* Queue.offer(
-                      output,
-                      encoder.encode(`${encodeProviderJsonString(response)}\n`),
-                    );
-                  }
-                }),
-              ),
-              stdout: Stream.fromQueue(output),
-              stderr: Stream.empty,
-              all: Stream.empty,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-            });
-          });
-        });
-        const snapshot = yield* checkGrokProviderStatusLive(
-          decodeGrokSettings({ binaryPath: "/test-only/grok" }),
-          process.cwd(),
-          {},
-        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+        const snapshot = yield* probeWithCatalog({ result: betaCatalog });
         expect(snapshot.status).toBe("ready");
-        expect(snapshot.runtimeCapabilities?.liveSteer).toBe("unsupported");
+        expect(snapshot.models.map(({ slug }) => slug)).toEqual(["grok-4.7", "grok-5-beta"]);
+        expect(snapshot.models[1]).toMatchObject({
+          name: "Grok 5 Beta",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                currentValue: "medium",
+                options: [
+                  { id: "max" },
+                  { id: "high" },
+                  { id: "medium", isDefault: true },
+                  { id: "low" },
+                ],
+              },
+            ],
+          },
+        });
       }),
-    ),
+  );
+
+  it.effect(
+    "falls back to the session catalog on failed, malformed or oversized account responses",
+    () =>
+      Effect.gen(function* () {
+        for (const response of [
+          { result: betaCatalog, error: { message: "unavailable" } },
+          { result: { ...betaCatalog, availableModels: [{ modelId: "grok-5-beta" }] } },
+          {
+            result: {
+              ...betaCatalog,
+              availableModels: Array(257).fill(betaCatalog.availableModels[0]),
+            },
+          },
+        ]) {
+          const snapshot = yield* probeWithCatalog(response);
+          expect(snapshot.models.map(({ slug }) => slug)).toEqual(["grok-build"]);
+        }
+      }),
+  );
+
+  it.effect("keeps the authenticated session list when optional discovery stalls", () =>
+    Effect.gen(function* () {
+      const pending = yield* Deferred.make<void>();
+      const fiber = yield* Effect.forkChild(probeWithCatalog(undefined, pending));
+      yield* Deferred.await(pending);
+      yield* TestClock.adjust("3 seconds");
+      const snapshot = yield* Fiber.join(fiber);
+      expect(snapshot.status).toBe("ready");
+      expect(snapshot.models.map(({ slug }) => slug)).toEqual(["grok-build"]);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("reports unusable auth even when unsandboxed qualification consent is enabled", () =>

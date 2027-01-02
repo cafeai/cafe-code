@@ -33,8 +33,9 @@ import { setModelPickerOpen } from "../../modelPickerOpenState";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import type { CelestialPickerState } from "./celestialPicker.logic";
 import { CelestialPicker, CelestialTriggerIcon } from "./CelestialPicker";
-import { ClaudePaperSunPicker } from "./ClaudePaperSunPicker";
+import { IllustratedModelPicker } from "./IllustratedModelPicker";
 import type { ClaudePaperSunState } from "./claudePaperSun.logic";
+import type { GrokEventHorizonState } from "./grokEventHorizon.logic";
 import { ThinkingLevelDial, useThinkingLevelDial } from "./ThinkingLevelDial";
 import type { GeminiCelestialPickerState } from "./geminiCelestial.logic";
 import { GeminiCelestialPicker } from "./GeminiCelestialPicker";
@@ -45,7 +46,12 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
    * icon, label and the default-highlighted combobox row.
    */
   activeInstanceId: ProviderInstanceId;
-  celestial?: CelestialPickerState | GeminiCelestialPickerState | ClaudePaperSunState | null;
+  celestial?:
+    | CelestialPickerState
+    | GeminiCelestialPickerState
+    | ClaudePaperSunState
+    | GrokEventHorizonState
+    | null;
   quotaEnvironment?: PickerQuotaEnvironment | undefined;
   model: string;
   lockedProvider: ProviderDriverKind | null;
@@ -111,11 +117,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     celestial?.value === "persistent"
       ? celestial.persistent?.label
       : celestial?.levels.find((level) => level.id === celestial.value)?.label;
-  // Moving the effort label onto the model button should not cost Claude
-  // users their closed-composer vertical drag and wheel shortcuts. The
+  // Moving effort onto the model button preserves the closed-composer
+  // vertical drag and wheel shortcuts for Claude and Grok. The
   // popover and the mobile sheet both open on click, after a possible drag.
   const dial =
-    celestial?.provider === "claudeAgent" &&
+    (celestial?.provider === "claudeAgent" || celestial?.provider === "grok") &&
     !isDisabled &&
     celestial.value &&
     effortLabel &&
@@ -272,7 +278,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           </TooltipTrigger>
           <TooltipPopup side="top">{triggerLabel}</TooltipPopup>
         </Tooltip>
-        {celestial?.provider === "gemini" || celestial?.provider === "claudeAgent" ? (
+        {celestial && celestial.provider !== "codex" ? (
           <>
             {dial ? (
               <span className="flex shrink-0 self-stretch border-l border-border pl-2 text-xs text-muted-foreground">
@@ -314,8 +320,8 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
           if (!props.disabled && isMenuOpen) props.onInstanceModelChange(activeInstanceId, model);
         },
       };
-      if (celestial.provider === "claudeAgent") {
-        return <ClaudePaperSunPicker state={celestial} {...skyProps} />;
+      if (celestial.provider === "claudeAgent" || celestial.provider === "grok") {
+        return <IllustratedModelPicker state={celestial} {...skyProps} />;
       }
       return celestial.provider === "gemini" ? (
         <GeminiCelestialPicker state={celestial} {...skyProps} />

@@ -2,6 +2,7 @@ import {
   DEFAULT_CELESTIAL_MODE,
   DEFAULT_CLAUDE_PAPER_SUN,
   DEFAULT_GEMINI_CELESTIAL_MODE,
+  DEFAULT_GROK_EVENT_HORIZON,
 } from "@cafecode/contracts/settings";
 import { uiText } from "@cafecode/shared/i18n";
 import { SparklesIcon } from "lucide-react";
@@ -9,7 +10,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } fr
 import { useUiLocale } from "~/i18n";
 import { useSettings, useUpdateSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
-import { AntigravityIcon, ClaudeAI, OpenAI } from "../Icons";
+import { AntigravityIcon, ClaudeAI, GrokIcon, OpenAI } from "../Icons";
 import { Switch } from "../ui/switch";
 import { SettingResetButton, SettingsRow, settingsSearchAnchorProps } from "./settingsLayout";
 
@@ -20,7 +21,8 @@ function missingScene() {
 }
 
 // Paint stills with the actual picker artwork, never a second set of assets
-// or a live account lookup. None of the three samples animate in Settings.
+// or a live account lookup. A sample illustrates the effect independently
+// of which models a connected account can use.
 const CodexPreview = lazy(() =>
   import("../chat/CelestialScene").then(
     (module) => ({
@@ -57,11 +59,20 @@ const GeminiPreview = lazy(() =>
   ),
 );
 
+const GrokPreview = lazy(() =>
+  import("../chat/GrokEventHorizonScene").then(
+    (module) => ({
+      default: () => <module.GrokEventHorizonScene model="grok-5-beta" effort={0.78} still />,
+    }),
+    missingScene,
+  ),
+);
+
 function PickerArtwork({ children }: { children: ReactNode }) {
   const host = useRef<HTMLSpanElement>(null);
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    // Appearance is long. Don't import or rasterize the three scenes just
+    // Appearance is long. Don't import or rasterize all the scenes just
     // because someone came here to change their theme or language.
     const node = host.current;
     if (!node) return;
@@ -160,7 +171,7 @@ export function ModelPickerEffects() {
         locale,
       )}
     >
-      <div className="mt-3 grid grid-cols-1 gap-3 @lg:grid-cols-3">
+      <div className="mt-3 grid grid-cols-1 gap-3 @md:grid-cols-2 @4xl:grid-cols-4">
         <PickerTile
           searchId="appearance.celestialMode"
           provider={uiText("Codex", undefined, undefined, locale)}
@@ -196,6 +207,18 @@ export function ModelPickerEffects() {
           onChange={(geminiCelestialMode) => updateSettings({ geminiCelestialMode })}
         >
           <GeminiPreview />
+        </PickerTile>
+        <PickerTile
+          searchId="appearance.grokEventHorizon"
+          provider={uiText("Grok Build", undefined, undefined, locale)}
+          icon={<GrokIcon aria-hidden className="size-4 shrink-0" />}
+          title={uiText("Event Horizon", undefined, undefined, locale)}
+          label={uiText("Event Horizon for Grok Build", undefined, undefined, locale)}
+          checked={settings.grokEventHorizon}
+          defaultChecked={DEFAULT_GROK_EVENT_HORIZON}
+          onChange={(grokEventHorizon) => updateSettings({ grokEventHorizon })}
+        >
+          <GrokPreview />
         </PickerTile>
       </div>
     </SettingsRow>

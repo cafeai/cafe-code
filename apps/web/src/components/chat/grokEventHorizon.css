@@ -1,0 +1,47 @@
+/* Event Horizon shares the responsive slider geometry with Paper Sun.
+   Reserve the ink-black sky for the image. Theme colors carry the controls,
+   including the selection ring on both pale and dark popovers. */
+.claude-paper-sun.grok-horizon {
+  --paper-clay: color-mix(in srgb, var(--primary) 68%, var(--popover-foreground));
+  --paper-base: var(--popover);
+  --paper-ink: var(--popover-foreground);
+}
+.grok-horizon .claude-paper-print {
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--primary) 30%, black), black 70%);
+}
+.grok-horizon .claude-paper-title .claude-paper-model {
+  font-family: inherit;
+  font-weight: 600;
+  font-size: clamp(0.95rem, 5.3cqi, 1.35rem);
+  letter-spacing: -0.035em;
+}
+.grok-horizon .claude-paper-rule {
+  font-family: var(--font-mono);
+  letter-spacing: 0.18em;
+}
+.grok-horizon .claude-paper-rule,
+.grok-horizon .claude-paper-options button[aria-pressed="false"] {
+  color: color-mix(in srgb, var(--muted-foreground) 74%, var(--paper-ink));
+}
+.grok-horizon .claude-paper-rail {
+  height: 1px;
+}
+.grok-horizon .claude-paper-rail > span:before {
+  width: 1px;
+  height: 0.625rem;
+  border-radius: 0;
+  transform: skewX(-22deg);
+}
+.grok-horizon .claude-paper-hand {
+  color: var(--paper-ink);
+  border: 1px solid var(--paper-clay);
+  box-shadow: 0 0 0.85rem color-mix(in srgb, var(--primary) 32%, transparent);
+}
+.grok-horizon .claude-paper-hand svg {
+  width: 1.3rem;
+  height: 1.3rem;
+  transform: rotate(var(--paper-turn));
+}
+.grok-horizon .claude-paper-options button[aria-pressed="true"] {
+  background-color: color-mix(in srgb, var(--primary) 12%, transparent);
+}

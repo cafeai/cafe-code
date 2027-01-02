@@ -2155,9 +2155,11 @@ describe("settings panels", () => {
     const toggle = page.getByRole("switch", { name: "Celestial mode" });
     const gemini = page.getByRole("switch", { name: "Twin Suns for Gemini" });
     const claude = page.getByRole("switch", { name: "Paper Sun for Claude" });
+    const grok = page.getByRole("switch", { name: "Event Horizon for Grok Build" });
     await expect.element(toggle).not.toBeChecked();
     await expect.element(gemini).not.toBeChecked();
     await expect.element(claude).not.toBeChecked();
+    await expect.element(grok).not.toBeChecked();
     await fixture.input(() => toggle.click());
     await expect.element(toggle).toBeChecked();
     await expect.element(gemini).not.toBeChecked();
@@ -2181,6 +2183,17 @@ describe("settings panels", () => {
         celestialMode: true,
         geminiCelestialMode: true,
         claudePaperSun: true,
+        grokEventHorizon: false,
+      }),
+    );
+    await fixture.input(() => page.getByText("Event Horizon", { exact: true }).click());
+    await expect.element(grok).toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        celestialMode: true,
+        geminiCelestialMode: true,
+        claudePaperSun: true,
+        grokEventHorizon: true,
       }),
     );
     await fixture.input(() =>
@@ -2211,11 +2224,25 @@ describe("settings panels", () => {
       page.getByRole("button", { name: "Reset Paper Sun for Claude to default" }).click(),
     );
     await expect.element(claude).not.toBeChecked();
+    await expect.element(grok).toBeChecked();
     expect(save).toHaveBeenLastCalledWith(
       expect.objectContaining({
         celestialMode: false,
         geminiCelestialMode: false,
         claudePaperSun: false,
+        grokEventHorizon: true,
+      }),
+    );
+    await fixture.input(() =>
+      page.getByRole("button", { name: "Reset Event Horizon for Grok Build to default" }).click(),
+    );
+    await expect.element(grok).not.toBeChecked();
+    expect(save).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        celestialMode: false,
+        geminiCelestialMode: false,
+        claudePaperSun: false,
+        grokEventHorizon: false,
       }),
     );
     expect(updateClientSettings).not.toHaveBeenCalled();

@@ -79,6 +79,9 @@ describe("settings search ranking", () => {
     expect(ids("codex celestial")[0]).toBe("appearance.celestialMode");
     expect(ids("claude celestial")[0]).toBe("appearance.claudePaperSun");
     expect(ids("paper sun")[0]).toBe("appearance.claudePaperSun");
+    expect(ids("grok celestial")[0]).toBe("appearance.grokEventHorizon");
+    expect(ids("event horizon")[0]).toBe("appearance.grokEventHorizon");
+    expect(ids("black hole")[0]).toBe("appearance.grokEventHorizon");
   });
 
   it("finds subagent pinning in Chats & tabs", () => {

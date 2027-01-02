@@ -88,10 +88,13 @@ describe("client settings", () => {
     const patch = Schema.decodeUnknownSync(DevicePreferencesPatch);
     const previous = { celestialMode: true, geminiCelestialMode: true };
     expect(read(previous)).toMatchObject({ ...previous, claudePaperSun: false });
-    const owners = { ...previous, claudePaperSun: true };
+    const withClaude = { ...previous, claudePaperSun: true };
+    expect(read(withClaude)).toMatchObject({ ...withClaude, grokEventHorizon: false });
+    const owners = { ...withClaude, grokEventHorizon: true };
     expect(read(owners)).toMatchObject(owners);
     expect(patch(owners)).toEqual(owners);
     expect(() => patch({ claudePaperSun: "true" })).toThrow();
+    expect(() => patch({ grokEventHorizon: "true" })).toThrow();
     expect(decodeClientSettingsPatch(owners)).toEqual({});
   });
 
