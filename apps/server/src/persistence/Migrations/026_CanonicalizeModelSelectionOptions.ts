@@ -17,6 +17,11 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
  *   - any other value type (number, null, nested object/array) is dropped,
  *     matching the permissive client-side normalizer in composerDraftStore.
  *
+ * SQLite 3.54 strips the JSON subtype at the scalar subquery boundary.
+ * Pass each aggregate through json() in the outer expression so json_set
+ * inserts an array, including [] for empty options. Wrapping inside SELECT
+ * would still quote the whole array as a string on the updated runtime.
+ *
  * Touched storage:
  *   - `projection_threads.model_selection_json.options`
  *   - `projection_projects.default_model_selection_json.options`
@@ -33,7 +38,7 @@ export default Effect.gen(function* () {
     SET model_selection_json = json_set(
       model_selection_json,
       '$.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -48,7 +53,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(model_selection_json, '$.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE model_selection_json IS NOT NULL
       AND json_type(model_selection_json, '$.options') = 'object'
@@ -59,7 +64,7 @@ export default Effect.gen(function* () {
     SET default_model_selection_json = json_set(
       default_model_selection_json,
       '$.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -74,7 +79,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(default_model_selection_json, '$.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE default_model_selection_json IS NOT NULL
       AND json_type(default_model_selection_json, '$.options') = 'object'
@@ -85,7 +90,7 @@ export default Effect.gen(function* () {
     SET payload_json = json_set(
       payload_json,
       '$.modelSelection.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -100,7 +105,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(payload_json, '$.modelSelection.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE event_type IN (
       'thread.created',
@@ -115,7 +120,7 @@ export default Effect.gen(function* () {
     SET payload_json = json_set(
       payload_json,
       '$.defaultModelSelection.options',
-      (
+      json((
         SELECT json_group_array(
           json_object(
             'id', key,
@@ -130,7 +135,7 @@ export default Effect.gen(function* () {
         FROM json_each(json_extract(payload_json, '$.defaultModelSelection.options'))
         WHERE (type = 'text' AND trim(coalesce(atom, '')) != '')
            OR type IN ('true', 'false')
-      )
+      ))
     )
     WHERE event_type IN ('project.created', 'project.meta-updated')
       AND json_type(payload_json, '$.defaultModelSelection.options') = 'object'
