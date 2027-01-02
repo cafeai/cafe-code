@@ -8,7 +8,9 @@ import { render } from "vitest-browser-react";
 import {
   copyPngToClipboard,
   createMermaidPng,
+  createMermaidSvg,
   rasterizeSvgToPng,
+  saveMermaidSvg,
   savePngToDisk,
 } from "../lib/imageExport";
 import { renderMermaid, type MermaidResult } from "../lib/mermaid/renderService";
@@ -197,9 +199,8 @@ function installExportTransportFixture() {
     configurable: true,
     value: { copyPng, savePng, copyText },
   });
-  // A wrongly selected browser fallback must also remain inert. The assertions
-  // still require the desktop transport, so this catches branch regressions
-  // without granting the fixture access to a real clipboard or download.
+  // Keep the browser clipboard and download handoffs inert, including SVG
+  // downloads in the desktop renderer. PNG still requires native transport.
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: {
@@ -207,8 +208,14 @@ function installExportTransportFixture() {
       writeText: vi.fn().mockResolvedValue(undefined),
     },
   });
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const downloads: { name: string; url: string }[] = [];
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloads.push({ name: this.download, url: this.href });
+  });
   return {
+    downloads,
     copyPng,
     savePng,
     copyText,
@@ -221,6 +228,36 @@ function installExportTransportFixture() {
       else Reflect.deleteProperty(navigator, "clipboard");
     },
   };
+}
+
+/** Inspect the exact blob handed to the download, independently of the
+ * preview's object URL. The exported document must retain its full viewBox
+ * and vector geometry without sending a second PNG to the desktop. */
+async function saveSvgFromMenu(
+  transport: ReturnType<typeof installExportTransportFixture>,
+  result: MermaidResult,
+) {
+  const urls = vi.spyOn(URL, "createObjectURL");
+  const encode = vi.spyOn(HTMLCanvasElement.prototype, "toBlob");
+  await page.getByRole("menuitem", { name: "Save as SVG", exact: true }).click();
+  await vi.waitFor(() => expect(transport.downloads).toHaveLength(1));
+  const download = transport.downloads[0]!;
+  expect(download.name).toBe("diagram.svg");
+  const index = urls.mock.results.findIndex((entry) => entry.value === download.url);
+  const blob = urls.mock.calls[index]?.[0];
+  if (!(blob instanceof Blob)) throw new Error("Missing exported SVG blob.");
+  expect(blob.type).toMatch(/^image\/svg\+xml(?:;|$)/);
+  const parser = new DOMParser();
+  const source = parser.parseFromString(result.svg, "image/svg+xml");
+  const saved = parser.parseFromString(await blob.text(), "image/svg+xml");
+  expect(saved.documentElement.namespaceURI).toBe(SVG_NAMESPACE);
+  expect(saved.documentElement.localName).toBe("svg");
+  expect(saved.documentElement.getAttribute("viewBox")).toBe(
+    source.documentElement.getAttribute("viewBox"),
+  );
+  expect(saved.querySelector("parsererror, script, foreignObject, image, a, use")).toBeNull();
+  expect(encode).not.toHaveBeenCalled();
+  return saved;
 }
 
 afterEach(() => {
@@ -282,6 +319,48 @@ describe("real Mermaid PNG export", () => {
       }
     },
   );
+});
+
+describe("standalone Mermaid SVG export", () => {
+  it("preserves local vector references and a shifted viewBox while excluding active content", async () => {
+    const result = fixtureResult(
+      '<defs><marker id="arrow"><path d="M0 0L3 3"/></marker></defs>' +
+        '<path marker-end="url(#arrow)" d="M0 0L20 20" onload="alert(1)"/>' +
+        '<script>alert(1)</script><image href="https://example.invalid/remote"/>' +
+        '<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">HTML</div></foreignObject>' +
+        '<text x="10" y="20">Plain &amp; safe</text>',
+    );
+    const shifted = { ...result, svg: result.svg.replace('viewBox="0 0', 'viewBox="-15 -8') };
+    const backgrounds = new Set<string>();
+    for (const theme of ["light", "dark"] as const) {
+      const xml = await createMermaidSvg(shifted, theme).text();
+      expect(xml).not.toMatch(/foreignObject|<script|<image|href=|onload=|example\.invalid/);
+      const saved = new DOMParser().parseFromString(xml, "image/svg+xml");
+      expect(saved.querySelector("marker#arrow")).not.toBeNull();
+      expect(saved.querySelector("[marker-end]")?.getAttribute("marker-end")).toBe("url(#arrow)");
+      expect(saved.querySelector("text")?.textContent).toBe("Plain & safe");
+      const backing = saved.documentElement.firstElementChild!;
+      expect(backing.localName).toBe("rect");
+      expect(backing.getAttribute("x")).toBe("-15");
+      expect(backing.getAttribute("y")).toBe("-8");
+      const fill = backing.getAttribute("fill")!;
+      expect(fill).toMatch(/^#[0-9a-f]{6}$/);
+      backgrounds.add(fill);
+    }
+    expect(backgrounds.size).toBe(2);
+  });
+
+  it("never dispatches a cancelled or externally styled SVG", async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const controller = new AbortController();
+    const external = fixtureResult(
+      '<style>path { fill: url("https://example.invalid/paint"); }</style>',
+    );
+    await expect(saveMermaidSvg(external, "dark", controller.signal)).rejects.toThrow();
+    controller.abort();
+    await expect(saveMermaidSvg(fixtureResult(""), "dark", controller.signal)).rejects.toThrow();
+    expect(click).not.toHaveBeenCalled();
+  });
 });
 
 describe("PNG resource and cancellation boundary", () => {
@@ -434,7 +513,7 @@ describe("PNG resource and cancellation boundary", () => {
 });
 
 describe("diagram image actions preserve the viewer", () => {
-  it("copies a flowchart image from Source without changing its tab or the exact source", async () => {
+  it("copies a flowchart and saves SVG from Source without changing its tab or the exact source", async () => {
     const source = 'flowchart LR\nA["First endpoint"] --> B["Last endpoint"]';
     await page.viewport(900, 700);
     const transport = installExportTransportFixture();
@@ -458,6 +537,12 @@ describe("diagram image actions preserve the viewer", () => {
       expect(
         inkCount(await readPng(new Blob([new Uint8Array(bytes).buffer], { type: "image/png" }))),
       ).toBeGreaterThan(100);
+      await page.getByRole("button", { name: /diagram.*(?:image|actions)/i }).click();
+      const svg = await saveSvgFromMenu(transport, await renderMermaid(source, "light"));
+      expect(svg.querySelector("path")).not.toBeNull();
+      const labels = svg.documentElement.textContent?.replace(/\s+/g, " ");
+      expect(labels).toContain("First endpoint");
+      expect(labels).toContain("Last endpoint");
       await expect
         .element(page.getByRole("button", { name: "Source", exact: true }))
         .toHaveAttribute("aria-pressed", "true");
@@ -477,7 +562,7 @@ describe("diagram image actions preserve the viewer", () => {
     }
   });
 
-  it("exports Gantt through the expanded menu without closing, zooming, panning or a save toast", async () => {
+  it("exports Gantt as PNG and SVG through the expanded menu without changing the viewer or showing a save toast", async () => {
     const source = GANTT_SCHEDULE;
     await page.viewport(900, 500);
     const transport = installExportTransportFixture();
@@ -513,6 +598,10 @@ describe("diagram image actions preserve the viewer", () => {
       expect(png.width).toBe(Math.ceil(result.width));
       expect(png.height).toBe(Math.ceil(result.height));
       await expectEveryGanttTaskPainted(result, png, "dark");
+      await dialog.getByRole("button", { name: /diagram.*(?:image|actions)/i }).click();
+      const svg = await saveSvgFromMenu(transport, result);
+      expect(svg.querySelectorAll("rect.task")).toHaveLength(GANTT_TASK_DATES.length);
+      expect(transport.savePng).toHaveBeenCalledTimes(1);
       await expect.element(dialog).toBeVisible();
       expect(document.querySelector(".mermaid-zoom-value")?.textContent).toBe("125%");
       expect(viewport.scrollTop).toBe(scrollTop);

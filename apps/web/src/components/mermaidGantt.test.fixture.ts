@@ -1,3 +1,21 @@
+// Two independent timelines. A numeric start of 100 seconds and the end of
+// the first 100s task must represent the same instant, even at epoch zero.
+export const GANTT_SECONDS = `gantt
+    title Independent timelines
+    dateFormat X
+    axisFormat %S
+
+    section Primary
+    Heights 1–400      :a1, 0, 100s
+    Heights 401–800    :a2, after a1, 100s
+    Heights 801–1200   :a3, after a2, 100s
+    Heights 1201–1600  :a4, after a3, 100s
+
+    section Secondary
+    Seal 1–400         :b1, 100, 100s
+    Seal 401–800       :b2, after b1, 100s
+    Seal 801–1200      :b3, after b2, 100s`;
+
 // One inert fixture keeps the authored dependency schedule identical across
 // Markdown handoff, the real sandbox renderer, viewer controls and PNG export.
 // These are presentation inputs only, never a plan to execute or provider work.

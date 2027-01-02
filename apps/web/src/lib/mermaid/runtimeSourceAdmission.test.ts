@@ -67,6 +67,31 @@ describe("Mermaid source-only admission at both boundaries", () => {
     expect(peer.port.start).toHaveBeenCalledOnce();
     expect(peer.port.close).toHaveBeenCalledOnce();
   });
+  it("converts only X start fields to exact milliseconds in the private Gantt input", async () => {
+    const peer = receiver();
+    const source = [
+      "gantt",
+      "    dateFormat X",
+      "    axisFormat %S",
+      "    section Stage 100",
+      "    First 100 :done, a100, 100, 100s",
+      "    Second :b, after a100, 100s",
+      "    Offset : 1.001, 1ms",
+    ].join("\r\n");
+    await peer.send(source);
+    expect(peer.preflight).toHaveBeenCalledExactlyOnceWith(source);
+    expect(peer.parse).toHaveBeenCalledExactlyOnceWith(
+      source.replace("a100, 100,", "a100, 100000,").replace("1.001,", "1001,"),
+    );
+  });
+
+  it("enforces the same byte budget after timestamp conversion", async () => {
+    const peer = receiver();
+    const source = "gantt\ndateFormat X\nFirst :1, 1s\n%%";
+    await peer.send(source.padEnd(32768, "a"));
+    expect(peer.parse).not.toHaveBeenCalled();
+  });
+
   it.each(MERMAID_FAMILY_FIXTURES)(
     "refuses configuration and callbacks for $family before parser access",
     async ({ source }) => {

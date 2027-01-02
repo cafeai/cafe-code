@@ -1,7 +1,7 @@
 import "../index.css";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { renderMermaid } from "../lib/mermaid/renderService";
-import { GANTT_SCHEDULE, GANTT_TASK_DATES } from "./mermaidGantt.test.fixture";
+import { GANTT_SCHEDULE, GANTT_SECONDS, GANTT_TASK_DATES } from "./mermaidGantt.test.fixture";
 
 // Only the queue-refusal case below acquires this owner. A test deadline does
 // not unwind its async loop: join the original admitted render before another
@@ -241,6 +241,29 @@ describe("real isolated Mermaid rendering", () => {
     await decodeChartImage(result.svg);
     expect(document.querySelector('iframe[title="Isolated diagram renderer"]')).toBeNull();
   });
+
+  it.each(["light", "dark"] as const)(
+    "aligns numeric and dependent Gantt starts in %s",
+    async (theme) => {
+      const result = await renderMermaid(GANTT_SECONDS, theme);
+      const { parsed, labels } = chartSvg(result.svg);
+      expect(labels).toContain("Independent timelines");
+      expect(labels).toContain("Heights 1–400");
+      expect(labels).toContain("Seal 801–1200");
+      expect(parsed.querySelectorAll("rect.task")).toHaveLength(7);
+      // Check the schedule encoded by the bars, independent of scale or theme.
+      // A renderer interpreting both X and x as milliseconds shifts all three
+      // secondary tasks almost a complete interval to the left.
+      const start = (id: string) => {
+        const value = parsed.querySelector(`rect.task[id$="-${id}"]`)?.getAttribute("x");
+        expect(value).toBeTruthy();
+        return Number(value);
+      };
+      expect(start("a2")).toBeGreaterThan(start("a1"));
+      for (const index of [1, 2, 3]) expect(start(`b${index}`)).toBe(start(`a${index + 1}`));
+      await decodeChartImage(result.svg);
+    },
+  );
 
   it("rejects malformed, unsupported and oversized graphs without poisoning the queue", async ({
     signal,

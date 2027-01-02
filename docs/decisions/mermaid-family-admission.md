@@ -61,7 +61,8 @@ where the grammar itself expands numeric input. Unknown database shapes and
 unqualified source remain exact copyable source with content-free failures.
 Packet's first field may share its header line; that suffix is checked before
 the native population pass with the same contiguous row/fragment budget.
-The cache policy is versioned `full-12.0.0/cafe-4`.
+The cache policy is versioned `full-12.0.0/cafe-5` for the
+[Gantt timestamp adapter](mermaid-gantt-admission.md).
 
 Keep global classic look, strict security, HTML labels disabled and code-owned
 Dagre policy where engines use graph layout. Sankey uses its native source-node

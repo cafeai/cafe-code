@@ -25,7 +25,7 @@ those constructs as literal source until separately qualified.
 ## Decision and data contracts
 
 The opaque runtime first scans the bounded source for the admitted native task
-grammar, without rewriting it. It tracks native generated IDs, unique sections,
+grammar. It tracks native generated IDs, unique sections,
 status tags and earlier task references. Duplicate/reserved prototype identities,
 numeric section names that the engine can reorder, repeated tags,
 missing/forward/cyclic references, unsupported metadata and
@@ -41,7 +41,7 @@ Only then call `getTasks()`, checking the same native object identities and exac
 finite predicted dates before allowing layout. An engine change must requalify
 this contract rather than guessing corrected dates.
 
-Authored dates use `YYYY-MM-DD` in years 1000–9999. Explicit end dates require an explicit
+Calendar dates use `YYYY-MM-DD` in years 1000–9999. Explicit end dates require an explicit
 `dateFormat YYYY-MM-DD`; absent format retains Tiny's ISO-start UTC fallback.
 Positive integer week/day/hour/minute/second/millisecond durations are bounded,
 as is the complete elapsed schedule domain. Default adaptive axis selection and
@@ -50,6 +50,16 @@ multipliers are themselves bounded because filtered native week intervals can
 walk to a count multiple. Tasks, sections and tick work share the existing item
 budget; all predecessor references share the existing connection budget.
 Canonical constants and checks live in `sandboxRuntime.js` and `policy.ts`.
+
+For numeric starts, [Mermaid's format table](https://mermaid.js.org/syntax/gantt.html#input-date-format)
+defines `X` as Unix seconds and `x` as Unix milliseconds. The pinned renderer
+passes digit-only starts in both formats to the millisecond Date constructor.
+The sandbox converts only the `X` start field to integer milliseconds in a
+private copy. It checks the byte limit again and uses that same input for both
+native parsing and rendering. The original message, cache key and source copy
+retain the author's units. Both formats require nonnegative starts before UTC
+year 10000 with millisecond precision, durations or earlier `until` ends, and
+the existing object, date, span and tick checks.
 
 Ordinary bars and section labels fit the unchanged SVG allowlist. Native
 milestone CSS transforms, top axes, calendar exclusion/include lists, custom

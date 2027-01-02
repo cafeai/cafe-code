@@ -12,7 +12,7 @@ import {
 import { CheckIcon, CopyIcon, Maximize2Icon, MinusIcon, PlusIcon } from "lucide-react";
 
 import { copyTextToClipboard } from "../lib/copyToClipboard";
-import { createMermaidPng } from "../lib/imageExport";
+import { createMermaidPng, saveMermaidSvg } from "../lib/imageExport";
 import { renderMermaid, type MermaidResult } from "../lib/mermaid/renderService";
 import { scrollViewportOnArrowKey } from "../lib/viewportKeyboardScroll";
 import { useDelayedFlag } from "../hooks/useDelayedFlag";
@@ -41,6 +41,32 @@ interface DiagramImage {
 
 const MIN_ZOOM = 0.01;
 const MAX_ZOOM = 4;
+
+/** Both viewers export the same complete drawing. A retained preview can
+ * outlive a theme change, so withhold it from both actions until it matches. */
+function DiagramExportMenu({
+  result,
+  theme,
+}: {
+  result: MermaidResult | null;
+  theme: MermaidBlockProps["theme"];
+}) {
+  const uiLocale = useUiLocale();
+  const requireResult = () => {
+    if (!result) throw new Error("Image unavailable.");
+    return result;
+  };
+  return (
+    <ImageExportMenu
+      label={uiText("Diagram", undefined, undefined, uiLocale)}
+      contentKey={result}
+      disabled={!result}
+      createPng={(signal) => createMermaidPng(requireResult(), theme, signal)}
+      saveSvg={(signal) => saveMermaidSvg(requireResult(), theme, signal)}
+      suggestedName="diagram.png"
+    />
+  );
+}
 
 function ExpandedDiagram({
   result,
@@ -218,13 +244,7 @@ function ExpandedDiagram({
           <PlusIcon />
         </Button>
         <div className="ml-auto">
-          <ImageExportMenu
-            label={uiText("Diagram", undefined, undefined, uiLocale)}
-            contentKey={result}
-            disabled={exportDisabled}
-            createPng={(signal) => createMermaidPng(result, exportTheme, signal)}
-            suggestedName="diagram.png"
-          />
+          <DiagramExportMenu result={exportDisabled ? null : result} theme={exportTheme} />
         </div>
       </div>
       <div
@@ -446,19 +466,9 @@ export const MermaidBlock = memo(function MermaidBlock({
                 ? uiText("Copied", undefined, undefined, uiLocale)
                 : uiText("Copy", undefined, undefined, uiLocale)}
             </Button>
-            <ImageExportMenu
-              label={uiText("Diagram", undefined, undefined, uiLocale)}
-              contentKey={ready?.result}
-              disabled={!ready || ready.theme !== theme || !shownImage}
-              createPng={(signal) => {
-                // A retained old-theme preview may stay visible while its
-                // replacement renders, but it must never export with a new
-                // theme's background or the next source's content.
-                if (!ready || ready.theme !== theme)
-                  return Promise.reject(new Error("Image unavailable."));
-                return createMermaidPng(ready.result, ready.theme, signal);
-              }}
-              suggestedName="diagram.png"
+            <DiagramExportMenu
+              result={shownImage && ready?.theme === theme ? shownImage.result : null}
+              theme={theme}
             />
             <DialogTrigger
               disabled={!shownImage}

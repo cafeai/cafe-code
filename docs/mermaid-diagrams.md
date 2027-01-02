@@ -48,6 +48,14 @@ Explicit end dates require that date format; `inclusiveEndDates` and earlier
 the pinned engine interprets ISO start dates in UTC, rather than the local
 calendar used with an explicit format. Cafe does not rewrite either spelling.
 
+For timelines measured from zero, use `dateFormat X` for Unix seconds or
+`dateFormat x` for Unix milliseconds. Numeric starts accept nonnegative
+timestamps through year 9999, with up to three fractional digits for seconds.
+Use a duration or an earlier `until` reference for the end. For example, with
+`X`, a task starting at `100` aligns with the end of a `100s` task starting at
+`0`. The axis follows the authored format. Use `%M:%S` to show minutes as well
+as seconds on timelines longer than one minute.
+
 ````markdown
 ```mermaid
 gantt
@@ -70,11 +78,13 @@ gantt
   panning. Unmodified arrows on the focused viewport scroll in bounded instant
   steps; selected text, descendant controls and modified shortcuts retain their
   behavior. Escape closes it and restores keyboard focus.
-- **⋯ Image actions** offers **Copy image** and **Save as PNG**, in the inline
-  toolbar and expanded viewer. Copy writes an actual PNG image and confirms
-  with a brief toast; the existing Copy button still copies the original DSL.
-  Save opens the desktop's native destination picker, or downloads a PNG in a
-  browser. Successful saves and cancellation are quiet.
+- **⋯ Image actions** offers **Copy image**, **Save as PNG** and **Save as SVG**
+  in the inline toolbar and expanded viewer. Copy image writes a PNG and
+  confirms with a brief toast. The separate Copy button copies the original DSL.
+  PNG uses the desktop's native destination picker or a browser download.
+  SVG downloads `diagram.svg` through the host's download manager. It keeps the
+  complete vector drawing, text, local arrowheads and theme background at any
+  zoom. Cafe sanitizes the SVG again before saving it as a standalone document.
 
 Image export captures the complete diagram at intrinsic resolution, irrespective
 of scroll position, Fit or zoom. The opaque background matches its rendered theme.
@@ -84,7 +94,7 @@ failed or still-changing themed diagram cannot export an image; Source remains
 available. A browser without image clipboard permission/support can still save
 as PNG. Browser download dispatch is not a receipt that the OS wrote the file.
 
-Markdown tables have the same three-dot image menu in both views. Full-content
+Markdown tables offer Copy image and Save as PNG in both views. Full-content
 exports preserve text, table borders, code, emphasis, link labels and rendered
 math, using bundled local typefaces. App-owned decorative file icons use local
 File/Folder glyphs; ordinary embedded images must already be decoded and readable
@@ -165,7 +175,7 @@ local storage or transmitted to a provider.
 
 Gantt counts tasks, section headings and bounded calendar-axis ticks together
 against the 250-item limit, and counts all predecessor references separately
-against the 250-connection limit. Authored dates must be real Gregorian dates in years
+against the 250-connection limit. Calendar dates must be real Gregorian dates in years
 1000–9999, task durations must be positive, and both individual durations and
 the whole schedule must fit within 3,660 elapsed days. Custom `tickInterval`
 values use a positive integer no greater than 250 and a supported native unit;

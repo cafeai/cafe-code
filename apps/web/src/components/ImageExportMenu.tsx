@@ -16,6 +16,8 @@ interface ImageExportMenuProps {
   label: string;
   contentKey: unknown;
   createPng: (signal: AbortSignal) => Promise<Blob>;
+  /** Only callers with an independently exportable vector image offer this action. */
+  saveSvg?: (signal: AbortSignal) => Promise<void>;
   suggestedName: string;
   disabled?: boolean;
 }
@@ -28,6 +30,7 @@ export function ImageExportMenu({
   label,
   contentKey,
   createPng,
+  saveSvg,
   suggestedName,
   disabled = false,
 }: ImageExportMenuProps) {
@@ -50,35 +53,42 @@ export function ImageExportMenu({
     };
   }, [owner]);
 
-  const start = (action: "copy" | "save") => {
+  const start = (action: "copy" | "save" | "svg") => {
     if (disabled || !mounted.current || currentOwner.current !== owner || active.current) return;
     const controller = new AbortController();
     active.current = { owner, controller };
     setBusyOwner(owner);
-    // Both raster creation and ClipboardItem/write start in this gesture's
-    // stack. Wrapping creation in Promise.resolve().then loses activation.
-    let png: Promise<Blob>;
-    try {
-      png = createPng(controller.signal);
-    } catch {
-      png = Promise.reject(new Error("Image export failed."));
-    }
-    // A failed render never reached the clipboard or disk. Record the phase
-    // without exposing private source text or an underlying system error.
     let preparationFailed = false;
-    void png.catch(() => {
-      preparationFailed = true;
-    });
-    const operation =
-      action === "copy"
+    // Run directly in the menu gesture so ClipboardItem/write and downloads
+    // keep user activation. Share the owner and cleanup across both formats,
+    // but never start rasterization for a vector download.
+    const execute = async () => {
+      if (action === "svg") {
+        if (!saveSvg) throw new Error("Image export unavailable.");
+        return saveSvg(controller.signal);
+      }
+      let png: Promise<Blob>;
+      try {
+        png = createPng(controller.signal);
+      } catch {
+        preparationFailed = true;
+        throw new Error("Image export failed.");
+      }
+      // Track the preparation phase without exposing the private source or
+      // transport error. SVG failures use the generic save guidance below.
+      void png.catch(() => {
+        preparationFailed = true;
+      });
+      return action === "copy"
         ? copyPngToClipboard(png, controller.signal)
         : savePngToDisk(png, suggestedName, controller.signal);
+    };
     const isCurrent = () =>
       mounted.current &&
       currentOwner.current === owner &&
       active.current?.controller === controller &&
       !controller.signal.aborted;
-    void operation
+    void execute()
       .then(
         () => {
           if (action === "copy" && isCurrent()) {
@@ -172,6 +182,12 @@ export function ImageExportMenu({
           <DownloadIcon />
           {uiText("Save as PNG", undefined, undefined, uiLocale)}
         </MenuItem>
+        {saveSvg && (
+          <MenuItem disabled={disabled || busy} onClick={() => start("svg")}>
+            <DownloadIcon />
+            {uiText("Save as SVG", undefined, undefined, uiLocale)}
+          </MenuItem>
+        )}
       </MenuPopup>
     </Menu>
   );

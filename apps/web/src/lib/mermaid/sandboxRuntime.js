@@ -32,9 +32,10 @@
         // and can walk thousands of excluded calendar days per task. Recover
         // the bounded native raw-task keys before parsing, then bind those keys
         // to findTaskById below, before allowing that resolving accessor to run.
-        // This is conservative admission, never a source repair or substitute
-        // renderer. Unqualified grammar remains available as literal source.
+        // Keep the original source for display/copy. Only timestamp start
+        // fields need a unit conversion in the renderer's private input.
         const prepareGantt = (source) => {
+          const lines = source.split("\n");
           const model = {
             tasks: [],
             sections: [],
@@ -56,7 +57,7 @@
           let taskOrder = 0;
           let dependencies = 0;
           const directives = new Set();
-          for (const original of source.split(/\r?\n/)) {
+          for (const [lineIndex, original] of lines.entries()) {
             const line = original.trim();
             if (description) {
               if (line === "}") description = false;
@@ -84,7 +85,7 @@
               directives.add(kind);
               const value = directive[2].trim();
               if (kind === "dateformat") {
-                if (value !== "YYYY-MM-DD") throw new Error();
+                if (!["YYYY-MM-DD", "X", "x"].includes(value)) throw new Error();
                 model.format = value;
               } else if (kind === "axisformat") {
                 if (value.length > 128 || /[#;\u0000-\u001f]/.test(value)) throw new Error();
@@ -138,10 +139,8 @@
             const colon = line.indexOf(":");
             if (colon <= 0 || /[#;\r\n]/.test(line) || line.includes("%%")) throw new Error();
             const label = line.slice(0, colon).trim();
-            const fields = line
-              .slice(colon + 1)
-              .split(",")
-              .map((value) => value.trim());
+            const columns = line.slice(colon + 1).split(",");
+            const fields = columns.map((value) => value.trim());
             const flags = new Set();
             while (tags.includes(fields[0])) {
               if (flags.has(fields[0]) || flags.size >= tags.length) throw new Error();
@@ -154,7 +153,7 @@
             const id = explicitId ? fields[0] : `task${++generated}`;
             if (!/^[\w-]+$/.test(id) || !safeName(id) || names.has(id)) throw new Error();
             const previous = model.tasks.at(-1)?.id;
-            const start = fields.length === 1 ? undefined : fields.at(-2);
+            let start = fields.length === 1 ? undefined : fields.at(-2);
             const end = fields.at(-1);
             const refs = (value, keyword) => {
               if (!value?.startsWith(`${keyword} `)) return [];
@@ -166,6 +165,31 @@
             };
             const after = refs(start, "after");
             const until = refs(end, "until");
+            // Mermaid 12 calls new Date(Number(start)) for digit-only starts
+            // under BOTH X (seconds) and x (milliseconds). Convert only the
+            // penultimate field, never matching numbers in labels, IDs, tags,
+            // dependencies or durations. Keep millisecond precision without a
+            // floating-point multiply, and exclude native date-parser fallback.
+            let timestamp;
+            if (start && !after.length && (model.format === "X" || model.format === "x")) {
+              if (model.format === "X") {
+                const match = /^(\d{1,12})(?:\.(\d{1,3}))?$/.exec(start);
+                if (!match) throw new Error();
+                timestamp = Number(match[1]) * 1000 + Number((match[2] ?? "").padEnd(3, "0"));
+                const nativeStart = String(timestamp);
+                columns[columns.length - 2] = columns.at(-2).replace(start, nativeStart);
+                lines[lineIndex] = original.replace(
+                  line,
+                  () => line.slice(0, colon + 1) + columns.join(","),
+                );
+                start = nativeStart;
+              } else {
+                if (!/^\d{1,15}$/.test(start)) throw new Error();
+                timestamp = Number(start);
+              }
+              if (!Number.isSafeInteger(timestamp) || timestamp >= Date.UTC(10000, 0, 1))
+                throw new Error();
+            }
             // Tiny can replace a missing or forward predecessor with today's
             // date and mark it processed. Never guess/reorder/rewrite that data.
             if (!start && !previous) throw new Error();
@@ -179,15 +203,20 @@
               flags,
               previous,
               start,
+              timestamp,
               end,
               after,
               until,
-              data: line.slice(colon),
+              data: ":" + columns.join(","),
               order: flags.has("vert") ? -1 : taskOrder++,
             });
             if (model.tasks.length + model.sections.length > 250) throw new Error();
           }
           if (!header || description || !model.tasks.length) throw new Error();
+          // Both native passes must see identical bounded data. A seconds
+          // conversion can add three bytes per task to a near-limit input.
+          model.source = model.format === "X" ? lines.join("\n") : source;
+          if (new TextEncoder().encode(model.source).length > 32768) throw new Error();
           return model;
         };
         const ganttSource = /^(?:\s|%%[^\r\n]*(?:\r?\n|$))*gantt\b/.test(data.source)
@@ -239,7 +268,9 @@
           deterministicIDSeed: "cafe",
         });
 
-        const diagram = await mermaid.mermaidAPI.getDiagramFromText(data.source);
+        const renderSource = ganttSource?.source ?? data.source;
+        const diagram = await mermaid.mermaidAPI.getDiagramFromText(renderSource);
+        if (ganttSource && diagram.type !== "gantt") throw new Error();
         const db = diagram.db;
         // The pinned flowchart/swimlane/agentflow grammars have no standalone
         // link/links directive; LINK is a node ID, unlike sequence/class links.
@@ -488,6 +519,7 @@
             if (!task.start) start = new Date(expected.get(task.previous).end);
             else if (task.after.length)
               start = new Date(Math.max(...task.after.map((id) => expected.get(id).end)));
+            else if (task.timestamp !== undefined) start = new Date(task.timestamp);
             else start = date(task.start);
             let end;
             let manual = false;
@@ -497,7 +529,7 @@
               // Without a dateFormat the pinned end-date parser silently keeps
               // the start. Refuse that ambiguous shape rather than fabricating
               // an explicit-date duration on the user's behalf.
-              if (!model.format) throw new Error();
+              if (model.format !== "YYYY-MM-DD") throw new Error();
               end = date(task.end);
               if (model.inclusive) end = addDays(end, 1);
               manual = true;
@@ -838,7 +870,7 @@
           }
         }
         if (nodes > 250 || edges > 250) throw new Error();
-        const { svg: renderedSvg } = await mermaid.render("cafe-diagram", data.source);
+        const { svg: renderedSvg } = await mermaid.render("cafe-diagram", renderSource);
         if (
           typeof renderedSvg !== "string" ||
           renderedSvg.length > 2097152 ||

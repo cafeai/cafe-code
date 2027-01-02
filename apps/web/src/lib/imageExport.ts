@@ -2,7 +2,9 @@ import { uiText } from "@cafecode/shared/i18n";
 import { MAX_PNG_BYTES, MAX_PNG_DIMENSION, MAX_PNG_PIXELS } from "@cafecode/contracts";
 
 import type { MermaidResult } from "./mermaid/renderService";
+import { MAX_MERMAID_SVG_BYTES } from "./mermaid/policy";
 import { sanitizeMermaidSvg } from "./mermaid/sanitizeSvg";
+import { resolveCssColorToHex } from "./resolveCssColorToHex";
 
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
@@ -255,6 +257,20 @@ export async function rasterizeSvgToPng({
   }
 }
 
+function mermaidBackground(theme: "dark" | "light"): string {
+  // Mermaid export may be requested from an explicitly themed saved view,
+  // not the document theme. Resolve Cafe's token from the matching theme scope.
+  const probe = document.createElement("div");
+  probe.style.backgroundColor = `var(--background-${theme})`;
+  probe.style.display = "none";
+  document.body.append(probe);
+  try {
+    return getComputedStyle(probe).backgroundColor;
+  } finally {
+    probe.remove();
+  }
+}
+
 export async function createMermaidPng(
   result: MermaidResult,
   theme: "dark" | "light",
@@ -264,15 +280,51 @@ export async function createMermaidPng(
   // Do not trust a retained result object as a new resource capability. The
   // existing SVG-only policy remains independently enforced on every export.
   const admitted = sanitizeMermaidSvg(result.svg);
-  // Mermaid export may be requested from an explicitly themed saved view,
-  // not the document theme. Resolve Cafe's token from the matching theme scope.
-  const probe = document.createElement("div");
-  probe.style.backgroundColor = `var(--background-${theme})`;
-  probe.style.display = "none";
-  document.body.append(probe);
-  const background = getComputedStyle(probe).backgroundColor;
-  probe.remove();
-  return rasterizeSvgToPng({ ...admitted, background, signal });
+  return rasterizeSvgToPng({ ...admitted, background: mermaidBackground(theme), signal });
+}
+
+/** Standalone SVG can be opened as a document. Reapply Mermaid's SVG-only
+ * policy before the independent export checks, never serialize the viewer
+ * DOM or admit table HTML, remote resources or the original source text. */
+export function createMermaidSvg(result: MermaidResult, theme: "dark" | "light"): Blob {
+  const admitted = sanitizeMermaidSvg(result.svg);
+  const image = admitImageDocument(admitted.svg);
+  const root = image.documentElement;
+  // Some charts start at negative coordinates. Paint the whole viewBox in
+  // the diagram's theme, using a portable color even in older vector editors.
+  const [x, y] = root
+    .getAttribute("viewBox")!
+    .trim()
+    .split(/[\s,]+/);
+  const fill = resolveCssColorToHex(mermaidBackground(theme));
+  if (!fill || !x || !y) throw new Error(getEXPORT_FAILURE());
+  const background = image.createElementNS(SVG_NAMESPACE, "rect");
+  background.setAttribute("x", x);
+  background.setAttribute("y", y);
+  background.setAttribute("width", String(admitted.width));
+  background.setAttribute("height", String(admitted.height));
+  background.setAttribute("fill", fill);
+  // Diagram styles can target all rectangles. Keep this backing independent
+  // of the chart's own bar and node styles.
+  background.setAttribute("style", `fill: ${fill} !important; stroke: none !important`);
+  root.prepend(background);
+  const svg = new XMLSerializer().serializeToString(root);
+  const blob = new Blob([svg], { type: "image/svg+xml" });
+  if (blob.size > MAX_MERMAID_SVG_BYTES) throw new Error(getEXPORT_FAILURE());
+  return blob;
+}
+
+/** Use the host download path on desktop and web. The native PNG bridge
+ * intentionally never receives XML or permission to write arbitrary bytes. */
+export async function saveMermaidSvg(
+  result: MermaidResult,
+  theme: "dark" | "light",
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  const blob = createMermaidSvg(result, theme);
+  signal.throwIfAborted();
+  downloadImage(blob, "diagram.svg");
 }
 
 async function pngBytes(png: Promise<Blob>, signal: AbortSignal): Promise<Uint8Array> {
@@ -333,18 +385,26 @@ export async function savePngToDisk(
   signal.throwIfAborted();
   if (blob.type !== "image/png" || blob.size < 1 || blob.size > MAX_PNG_BYTES)
     throw new Error(getEXPORT_FAILURE());
+  downloadImage(blob, suggestedName);
+  return "saved";
+}
+
+function downloadImage(blob: Blob, suggestedName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   try {
     link.href = url;
     link.download = suggestedName;
+    link.rel = "noopener noreferrer";
     document.body.append(link);
     link.click();
+  } catch {
+    URL.revokeObjectURL(url);
+    throw new Error(getEXPORT_FAILURE());
   } finally {
     link.remove();
-    // Download dispatch is not a disk-write receipt. Retain the URL only for
-    // the bounded browser download handoff, then release the snapshot bytes.
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
-  return "saved";
+  // Download dispatch is not a disk-write receipt. Retain the URL only for
+  // the bounded browser download handoff, then release the snapshot bytes.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

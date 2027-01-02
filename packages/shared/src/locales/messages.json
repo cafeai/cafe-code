@@ -3988,7 +3988,7 @@
     "locations": [
       "apps/web/src/components/ChatMarkdown.tsx:274",
       "apps/web/src/components/ChatMarkdown.tsx:279",
-      "apps/web/src/components/MermaidBlock.tsx:446",
+      "apps/web/src/components/MermaidBlock.tsx:466",
       "apps/web/src/components/ThreadSecretsDialog.tsx:582",
       "apps/web/src/components/chat/MessageCopyButton.tsx:58",
       "apps/web/src/components/chat/MessageCopyButton.tsx:75",
@@ -4029,7 +4029,7 @@
     "message": "Copy",
     "locations": [
       "apps/desktop/src/window/DesktopWindow.ts:325",
-      "apps/web/src/components/MermaidBlock.tsx:447"
+      "apps/web/src/components/MermaidBlock.tsx:467"
     ]
   },
   "Copy Image": {
@@ -4049,7 +4049,7 @@
   },
   "Copy Mermaid source": {
     "message": "Copy Mermaid source",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:442"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:462"]
   },
   "Copy Project Path": {
     "message": "Copy Project Path",
@@ -4113,7 +4113,7 @@
   },
   "Copy image": {
     "message": "Copy image",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:169"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:179"]
   },
   "Copy invitation": {
     "message": "Copy invitation",
@@ -4158,7 +4158,7 @@
   },
   "Copy or save image": {
     "message": "Copy or save image",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:164"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:174"]
   },
   "Copy pairing link": {
     "message": "Copy pairing link",
@@ -4859,23 +4859,23 @@
   },
   "Couldn''t copy image": {
     "message": "Couldn''t copy image",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:101"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:111"]
   },
   "Couldn''t copy. Use Source to select the code.": {
     "message": "Couldn''t copy. Use Source to select the code.",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:474"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:484"]
   },
   "Couldn''t create the PNG. Check that the content has finished loading and try again.": {
     "message": "Couldn''t create the PNG. Check that the content has finished loading and try again.",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:104"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:114"]
   },
   "Couldn''t render this diagram. Showing its source.": {
     "message": "Couldn''t render this diagram. Showing its source.",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:484"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:494"]
   },
   "Couldn''t save image": {
     "message": "Couldn''t save image",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:102"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:112"]
   },
   "Couldn''t sign in. Check the password or token, then try again.": {
     "message": "Couldn''t sign in. Check the password or token, then try again.",
@@ -4883,7 +4883,7 @@
   },
   "Couldn''t write to the clipboard. Try again or use Save as PNG.": {
     "message": "Couldn''t write to the clipboard. Try again or use Save as PNG.",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:111"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:121"]
   },
   "Couldn't copy. Select it below and copy it manually.": {
     "message": "Couldn't copy. Select it below and copy it manually.",
@@ -5634,9 +5634,8 @@
   "Diagram": {
     "message": "Diagram",
     "locations": [
-      "apps/web/src/components/MermaidBlock.tsx:222",
-      "apps/web/src/components/MermaidBlock.tsx:420",
-      "apps/web/src/components/MermaidBlock.tsx:450"
+      "apps/web/src/components/MermaidBlock.tsx:440",
+      "apps/web/src/components/MermaidBlock.tsx:61"
     ]
   },
   "Diagram unavailable. View or copy the source instead.": {
@@ -5645,7 +5644,7 @@
   },
   "Diagram zoom controls": {
     "message": "Diagram zoom controls",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:186"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:212"]
   },
   "Dictate in any app": {
     "message": "Dictate in any app",
@@ -6698,7 +6697,7 @@
   },
   "Expand diagram": {
     "message": "Expand diagram",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:465"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:475"]
   },
   "Expand group": {
     "message": "Expand group",
@@ -6738,11 +6737,11 @@
   },
   "Expanded Mermaid diagram": {
     "message": "Expanded Mermaid diagram",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:177"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:203"]
   },
   "Expanded diagram; scroll or drag to pan": {
     "message": "Expanded diagram; scroll or drag to pan",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:235"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:255"]
   },
   "Expanded image preview": {
     "message": "Expanded image preview",
@@ -7351,7 +7350,7 @@
     "message": "Fit",
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:225",
-      "apps/web/src/components/MermaidBlock.tsx:189",
+      "apps/web/src/components/MermaidBlock.tsx:215",
       "apps/web/src/components/chat/ExpandedImageViewer.tsx:214"
     ]
   },
@@ -8024,7 +8023,7 @@
   },
   "Image clipboard unavailable.": {
     "message": "Image clipboard unavailable.",
-    "locations": ["apps/web/src/lib/imageExport.ts:302"]
+    "locations": ["apps/web/src/lib/imageExport.ts:354"]
   },
   "Image could not be loaded.": {
     "message": "Image could not be loaded.",
@@ -9138,21 +9137,21 @@
   "Mermaid diagram": {
     "message": "Mermaid diagram",
     "locations": [
-      "apps/web/src/components/MermaidBlock.tsx:260",
-      "apps/web/src/components/MermaidBlock.tsx:517"
+      "apps/web/src/components/MermaidBlock.tsx:280",
+      "apps/web/src/components/MermaidBlock.tsx:527"
     ]
   },
   "Mermaid diagram preview; scroll to inspect": {
     "message": "Mermaid diagram preview; scroll to inspect",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:505"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:515"]
   },
   "Mermaid source": {
     "message": "Mermaid source",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:496"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:506"]
   },
   "Mermaid view": {
     "message": "Mermaid view",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:411"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:431"]
   },
   "Message": {
     "message": "Message",
@@ -11498,7 +11497,7 @@
   },
   "Preparing image": {
     "message": "Preparing image",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:159"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:169"]
   },
   "Preparing image…": {
     "message": "Preparing image…",
@@ -12881,7 +12880,7 @@
   },
   "Rendering diagram": {
     "message": "Rendering diagram",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:432"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:452"]
   },
   "Reopen closed tab": {
     "message": "Reopen closed tab",
@@ -13045,7 +13044,7 @@
     "message": "Reset",
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:228",
-      "apps/web/src/components/MermaidBlock.tsx:192",
+      "apps/web/src/components/MermaidBlock.tsx:218",
       "apps/web/src/components/OnboardingScreen.tsx:1419",
       "apps/web/src/components/chat/CodexContextWindowControl.tsx:483",
       "apps/web/src/components/chat/SubagentConcurrencyControl.tsx:289"
@@ -13672,7 +13671,11 @@
   },
   "Save as PNG": {
     "message": "Save as PNG",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:173"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:183"]
+  },
+  "Save as SVG": {
+    "message": "Save as SVG",
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:188"]
   },
   "Save changes": {
     "message": "Save changes",
@@ -15012,7 +15015,7 @@
   "Source": {
     "message": "Source",
     "locations": [
-      "apps/web/src/components/MermaidBlock.tsx:428",
+      "apps/web/src/components/MermaidBlock.tsx:448",
       "apps/web/src/components/chat/ChatFileDrawer.tsx:420",
       "apps/web/src/components/chat/ProviderDiagnosticWorkEntry.tsx:421",
       "apps/web/src/providerDiagnostic.ts:491"
@@ -16684,7 +16687,7 @@
     "message": "This image could not be exported.",
     "locations": [
       "apps/web/src/components/visualizations/visualizationInlineCapture.ts:18",
-      "apps/web/src/lib/imageExport.ts:12"
+      "apps/web/src/lib/imageExport.ts:14"
     ]
   },
   "This includes {count, plural, one {# nested group} other {# nested groups}}.": {
@@ -17251,7 +17254,7 @@
   },
   "Try again, or use Save as PNG. Some browsers don''t allow image clipboard access.": {
     "message": "Try again, or use Save as PNG. Some browsers don''t allow image clipboard access.",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:118"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:128"]
   },
   "Try again.": {
     "message": "Try again.",
@@ -17259,7 +17262,7 @@
   },
   "Try again. Unsupported content or an unavailable destination can prevent image export.": {
     "message": "Try again. Unsupported content or an unavailable destination can prevent image export.",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:124"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:134"]
   },
   "Tue": {
     "message": "Tue",
@@ -18915,7 +18918,7 @@
     "message": "Zoom in",
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:250",
-      "apps/web/src/components/MermaidBlock.tsx:214",
+      "apps/web/src/components/MermaidBlock.tsx:240",
       "apps/web/src/components/chat/ExpandedImageViewer.tsx:245",
       "apps/web/src/components/chat/PdfControls.tsx:287"
     ]
@@ -18924,7 +18927,7 @@
     "message": "Zoom level",
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:242",
-      "apps/web/src/components/MermaidBlock.tsx:206",
+      "apps/web/src/components/MermaidBlock.tsx:232",
       "apps/web/src/components/chat/ExpandedImageViewer.tsx:237",
       "apps/web/src/components/chat/PdfControls.tsx:282"
     ]
@@ -18933,7 +18936,7 @@
     "message": "Zoom out",
     "locations": [
       "apps/web/src/components/MarkdownTableViewer.tsx:234",
-      "apps/web/src/components/MermaidBlock.tsx:198",
+      "apps/web/src/components/MermaidBlock.tsx:224",
       "apps/web/src/components/chat/ExpandedImageViewer.tsx:229",
       "apps/web/src/components/chat/PdfControls.tsx:275"
     ]
@@ -18944,7 +18947,7 @@
   },
   "Zoom to inspect. Scroll or drag to pan.": {
     "message": "Zoom to inspect. Scroll or drag to pan.",
-    "locations": ["apps/web/src/components/MermaidBlock.tsx:180"]
+    "locations": ["apps/web/src/components/MermaidBlock.tsx:206"]
   },
   "a chat that is no longer listed": {
     "message": "a chat that is no longer listed",
@@ -21012,11 +21015,11 @@
   },
   "{value0} image actions": {
     "message": "{value0} image actions",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:147"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:157"]
   },
   "{value0} image copied": {
     "message": "{value0} image copied",
-    "locations": ["apps/web/src/components/ImageExportMenu.tsx:89"]
+    "locations": ["apps/web/src/components/ImageExportMenu.tsx:99"]
   },
   "{value0} is signed in": {
     "message": "{value0} is signed in",

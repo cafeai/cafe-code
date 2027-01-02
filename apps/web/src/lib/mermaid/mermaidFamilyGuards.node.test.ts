@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import vm from "node:vm";
 import { describe, expect, it } from "vitest";
 
-import { GANTT_SCHEDULE } from "../../components/mermaidGantt.test.fixture";
+import { GANTT_SCHEDULE, GANTT_SECONDS } from "../../components/mermaidGantt.test.fixture";
 import extendedFamilySource from "./extendedFamilyAdmission.js?raw";
 import familyAdmissionSource from "./familyAdmission.js?raw";
 import { admitMermaidSource, MERMAID_FAILURE } from "./policy";
@@ -476,6 +476,11 @@ describe("Mermaid source and parsed-graph admission (Node)", () => {
     "gantt\nFuture :later, 2026-10-15, 1d\nBuild :a, 2026-10-12, until later",
     "gantt\nweekday monday\ntickInterval 1week\ntodayMarker off\nBuild :a, 2026-10-12, 14d",
     "gantt\nBuild :a, 2026-10-12, 1h\nReview :b, after a, 1m\nPublish :c, after b, 1ms",
+    "gantt\ndateFormat x\nStart :0, 1s\nJoin :1000, 50ms",
+    "gantt\ndateFormat X\nStart :done, a, 1700000000.001, 500ms\nJoin :b, after a, 1s",
+    // The parser's title sanitizer needs a browser DOM. Chromium exercises
+    // both complete sources, including the actual titles and bar alignment.
+    GANTT_SECONDS.replace(/^\s*title .*$/m, ""),
     GANTT_SCHEDULE.replace(/^\s*title .*$/m, ""),
   ])("admits ordinary Gantt schedule: %s", async (source) => {
     expect((await admitsInSandbox(source)).admitted).toBe(true);
@@ -569,6 +574,15 @@ describe("Mermaid source and parsed-graph admission (Node)", () => {
 
   it("rejects dangerous Gantt inputs before invoking the native resolving accessor", async () => {
     for (const source of [
+      "gantt\ndateFormat X\nStart :0, 1s\nFar away :400000000, 1s",
+      "gantt\ndateFormat X\ntickInterval 1second\nStart :0, 300s",
+      "gantt\ndateFormat X\nStart :0.0001, 1s",
+      "gantt\ndateFormat X\nStart :253402300800, 1s",
+      "gantt\ndateFormat x\nStart :9007199254740993, 1s",
+      "gantt\ndateFormat x\nStart :1e10, 1s",
+      "gantt\ndateFormat X\nStart :0, 2026-01-01",
+      "gantt\ndateFormat X\nStart :2026-01-01, 1s",
+      "gantt\nStart :100, 1s",
       "gantt\nexcludes monday,tuesday,wednesday,thursday,friday,saturday,sunday\nBuild :a, 2026-10-12, 1d",
       "gantt\ntickInterval 1millisecond\nBuild :a, 2026-10-12, 1d",
       "gantt\nBuild :a, 2026-02-29, 1d",

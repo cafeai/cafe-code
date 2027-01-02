@@ -19,7 +19,7 @@ describe("qualified offline Mermaid engine identity", () => {
     expect(createHash("sha256").update(bundle).digest("hex")).toBe(
       "28fca7ae6ebc7ed7bb63bde63136a74bfef14f296a57e403657eeb8b32836073",
     );
-    expect(MERMAID_POLICY).toBe("full-12.0.0/cafe-4");
+    expect(MERMAID_POLICY).toBe("full-12.0.0/cafe-5");
     // No lazy network chunk loading is needed in this self-contained build.
     expect(bundle.toString("utf8")).not.toMatch(/\bimport\s*\(/);
   });
